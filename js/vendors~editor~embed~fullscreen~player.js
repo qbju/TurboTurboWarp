@@ -166719,6 +166719,456 @@ module.exports = Scratch3SoundBlocks;
 
 /***/ }),
 
+/***/ "./node_modules/scratch-vm/src/compiler/auto-parallel.js":
+/*!***************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/compiler/auto-parallel.js ***!
+  \***************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+const _require = __webpack_require__(/*! ./enums */ "./node_modules/scratch-vm/src/compiler/enums.js"),
+  StackOpcode = _require.StackOpcode,
+  InputOpcode = _require.InputOpcode;
+
+/**
+ * Static Conflict & Dependency Analyzer for Auto-Parallelizing Scratch Loops.
+ *
+ * Inspects CONTROL_REPEAT and CONTROL_FOR IR nodes:
+ * - If the loop body touches any conflicting/VM-only resources (motion, looks,
+ *   sound, pen, events, sensing, clones, nested loops, waits, non-associative
+ *   cross-iteration state), returns `null` so the compiler emits normal VM code.
+ * - If the loop body is conflict-free (a pure reduction, list fill, or
+ *   indexed list replace), returns a parallel execution plan for SurgeWorkerPool.
+ */
+
+const MATH_UNARY = {
+  [InputOpcode.OP_ABS]: 'abs',
+  [InputOpcode.OP_FLOOR]: 'floor',
+  [InputOpcode.OP_CEILING]: 'ceil',
+  [InputOpcode.OP_SQRT]: 'sqrt',
+  [InputOpcode.OP_ROUND]: 'round',
+  [InputOpcode.OP_LOG_E]: 'log',
+  [InputOpcode.OP_LOG_10]: 'log10',
+  [InputOpcode.OP_POW_E]: 'exp'
+};
+const DEG_TO_RAD = 0.017453292519943295;
+const RAD_TO_DEG = 57.29577951308232;
+const jsNum = x => "(+".concat(x, " || 0)");
+const transpileInput = (input, ctx) => {
+  if (!input) return null;
+  const op = input.opcode;
+  const inp = input.inputs || {};
+  switch (op) {
+    case InputOpcode.CONSTANT:
+      {
+        const v = inp.value;
+        if (typeof v === 'number') {
+          return Number.isFinite(v) ? String(v) : '0';
+        }
+        if (typeof v === 'boolean') return v ? 'true' : 'false';
+        const num = Number(v);
+        if (v !== '' && !Number.isNaN(num) && String(num) === String(v).trim()) {
+          return String(num);
+        }
+        return JSON.stringify(String(v));
+      }
+    case InputOpcode.VAR_GET:
+      {
+        const v = inp.variable;
+        if (!v) return null;
+        if (ctx.loopVarId && v.id === ctx.loopVarId) {
+          return 'i';
+        }
+        if (ctx.forbiddenReadIds && ctx.forbiddenReadIds.has(v.id)) {
+          return null;
+        }
+        let key = ctx.envMap.get(v.id);
+        if (!key) {
+          key = "v".concat(ctx.envVars.length);
+          ctx.envMap.set(v.id, key);
+          ctx.envVars.push({
+            key,
+            variable: v
+          });
+        }
+        return "env.".concat(key);
+      }
+    case InputOpcode.OP_ADD:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " + ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_SUBTRACT:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " - ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_MULTIPLY:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " * ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_DIVIDE:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " / ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_MOD:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "scratchMod(".concat(jsNum(a), ", ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_POW_10:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "pow(10, ".concat(jsNum(a), ")") : null;
+      }
+    case InputOpcode.OP_SIN:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "sin(".concat(jsNum(a), " * ").concat(DEG_TO_RAD, ")") : null;
+      }
+    case InputOpcode.OP_COS:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "cos(".concat(jsNum(a), " * ").concat(DEG_TO_RAD, ")") : null;
+      }
+    case InputOpcode.OP_TAN:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "tan(".concat(jsNum(a), " * ").concat(DEG_TO_RAD, ")") : null;
+      }
+    case InputOpcode.OP_ASIN:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "(asin(".concat(jsNum(a), ") * ").concat(RAD_TO_DEG, ")") : null;
+      }
+    case InputOpcode.OP_ACOS:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "(acos(".concat(jsNum(a), ") * ").concat(RAD_TO_DEG, ")") : null;
+      }
+    case InputOpcode.OP_ATAN:
+      {
+        const a = transpileInput(inp.value, ctx);
+        return a ? "(atan(".concat(jsNum(a), ") * ").concat(RAD_TO_DEG, ")") : null;
+      }
+    case InputOpcode.OP_RANDOM:
+      {
+        const lo = transpileInput(inp.low, ctx);
+        const hi = transpileInput(inp.high, ctx);
+        if (!lo || !hi) return null;
+        return inp.useInts ? "randomInt(".concat(jsNum(lo), ", ").concat(jsNum(hi), ")") : "randomFloat(".concat(jsNum(lo), ", ").concat(jsNum(hi), ")");
+      }
+    case InputOpcode.OP_EQUALS:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(a, " == ").concat(b, ")") : null;
+      }
+    case InputOpcode.OP_LESS:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " < ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_GREATER:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(".concat(jsNum(a), " > ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.OP_AND:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(Boolean(".concat(a, ") && Boolean(").concat(b, "))") : null;
+      }
+    case InputOpcode.OP_OR:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        return a && b ? "(Boolean(".concat(a, ") || Boolean(").concat(b, "))") : null;
+      }
+    case InputOpcode.OP_NOT:
+      {
+        const a = transpileInput(inp.operand, ctx);
+        return a ? "(!Boolean(".concat(a, "))") : null;
+      }
+    case InputOpcode.OP_JOIN:
+      {
+        const a = transpileInput(inp.left, ctx);
+        const b = transpileInput(inp.right, ctx);
+        ctx.isStringOutput = true;
+        return a && b ? "(String(".concat(a, ") + String(").concat(b, "))") : null;
+      }
+    case InputOpcode.OP_LENGTH:
+      {
+        const a = transpileInput(inp.string, ctx);
+        return a ? "String(".concat(a, ").length") : null;
+      }
+    case InputOpcode.OP_LETTER_OF:
+      {
+        const l = transpileInput(inp.letter, ctx);
+        const s = transpileInput(inp.string, ctx);
+        ctx.isStringOutput = true;
+        return l && s ? "(String(".concat(s, ")[(").concat(jsNum(l), " | 0) - 1] || \"\")") : null;
+      }
+    case InputOpcode.OP_CONTAINS:
+      {
+        const s = transpileInput(inp.string, ctx);
+        const sub = transpileInput(inp.contains, ctx);
+        return s && sub ? "(String(".concat(s, ").toLowerCase().indexOf(String(").concat(sub, ").toLowerCase()) !== -1)") : null;
+      }
+    case InputOpcode.SURGE_BIT_AND:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "(((".concat(jsNum(a), " | 0) & (").concat(jsNum(b), " | 0)) >>> 0)") : null;
+      }
+    case InputOpcode.SURGE_BIT_OR:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "(((".concat(jsNum(a), " | 0) | (").concat(jsNum(b), " | 0)) >>> 0)") : null;
+      }
+    case InputOpcode.SURGE_BIT_XOR:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "(((".concat(jsNum(a), " | 0) ^ (").concat(jsNum(b), " | 0)) >>> 0)") : null;
+      }
+    case InputOpcode.SURGE_BIT_NOT:
+      {
+        const a = transpileInput(inp.a, ctx);
+        return a ? "((~(".concat(jsNum(a), " | 0)) >>> 0)") : null;
+      }
+    case InputOpcode.SURGE_BIT_LSH:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "(((".concat(jsNum(a), " | 0) << (").concat(jsNum(b), " & 31)) >>> 0)") : null;
+      }
+    case InputOpcode.SURGE_BIT_RSH:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "((".concat(jsNum(a), " | 0) >>> (").concat(jsNum(b), " & 31))") : null;
+      }
+    case InputOpcode.SURGE_BIT_SAR:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "((".concat(jsNum(a), " | 0) >> (").concat(jsNum(b), " & 31))") : null;
+      }
+    case InputOpcode.SURGE_ROTR:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return a && b ? "rotr(".concat(jsNum(a), " >>> 0, ").concat(jsNum(b), " & 31)") : null;
+      }
+    case InputOpcode.SURGE_CLAMP:
+      {
+        const x = transpileInput(inp.x, ctx);
+        const lo = transpileInput(inp.min, ctx);
+        const hi = transpileInput(inp.max, ctx);
+        return x && lo && hi ? "clamp(".concat(jsNum(x), ", ").concat(jsNum(lo), ", ").concat(jsNum(hi), ")") : null;
+      }
+    case InputOpcode.SURGE_LERP:
+      {
+        const a = transpileInput(inp.a, ctx);
+        const b = transpileInput(inp.b, ctx);
+        const t = transpileInput(inp.t, ctx);
+        return a && b && t ? "lerp(".concat(jsNum(a), ", ").concat(jsNum(b), ", ").concat(jsNum(t), ")") : null;
+      }
+    case InputOpcode.SURGE_ATAN2:
+      {
+        const y = transpileInput(inp.y, ctx);
+        const x = transpileInput(inp.x, ctx);
+        return y && x ? "atan2(".concat(jsNum(y), ", ").concat(jsNum(x), ")") : null;
+      }
+    case InputOpcode.SURGE_PACK_RGB:
+      {
+        const r = transpileInput(inp.r, ctx);
+        const g = transpileInput(inp.g, ctx);
+        const b = transpileInput(inp.b, ctx);
+        return r && g && b ? "packRgb(".concat(jsNum(r), ", ").concat(jsNum(g), ", ").concat(jsNum(b), ")") : null;
+      }
+    case InputOpcode.SURGE_SHA256:
+      {
+        const t = transpileInput(inp.text, ctx);
+        ctx.hasHeavyOp = true;
+        ctx.isStringOutput = true;
+        return t ? "sha256(".concat(t, ")") : null;
+      }
+    case InputOpcode.SURGE_RXHASH:
+      {
+        const t = transpileInput(inp.text, ctx);
+        ctx.hasHeavyOp = true;
+        ctx.isStringOutput = true;
+        return t ? "rxHash(".concat(t, ")") : null;
+      }
+    default:
+      {
+        const fn = MATH_UNARY[op];
+        if (fn && inp.value) {
+          const a = transpileInput(inp.value, ctx);
+          return a ? "".concat(fn, "(").concat(jsNum(a), ")") : null;
+        }
+        return null;
+      }
+  }
+};
+const matchReductionAssign = (stmt, loopVarId) => {
+  if (stmt.opcode !== StackOpcode.VAR_SET) return null;
+  const targetVar = stmt.inputs.variable;
+  if (!targetVar || targetVar.id === loopVarId) return null;
+  const val = stmt.inputs.value;
+  if (!val || !val.inputs) return null;
+  let op = null;
+  let exprNode = null;
+  let negate = false;
+  if (val.opcode === InputOpcode.OP_ADD) {
+    if (val.inputs.left.opcode === InputOpcode.VAR_GET && val.inputs.left.inputs.variable.id === targetVar.id) {
+      op = 'sum';
+      exprNode = val.inputs.right;
+    } else if (val.inputs.right.opcode === InputOpcode.VAR_GET && val.inputs.right.inputs.variable.id === targetVar.id) {
+      op = 'sum';
+      exprNode = val.inputs.left;
+    }
+  } else if (val.opcode === InputOpcode.OP_SUBTRACT) {
+    if (val.inputs.left.opcode === InputOpcode.VAR_GET && val.inputs.left.inputs.variable.id === targetVar.id) {
+      op = 'sum';
+      exprNode = val.inputs.right;
+      negate = true;
+    }
+  } else if (val.opcode === InputOpcode.OP_MULTIPLY) {
+    if (val.inputs.left.opcode === InputOpcode.VAR_GET && val.inputs.left.inputs.variable.id === targetVar.id) {
+      op = 'product';
+      exprNode = val.inputs.right;
+    } else if (val.inputs.right.opcode === InputOpcode.VAR_GET && val.inputs.right.inputs.variable.id === targetVar.id) {
+      op = 'product';
+      exprNode = val.inputs.left;
+    }
+  } else if (val.opcode === InputOpcode.SURGE_BIT_XOR) {
+    if (val.inputs.a.opcode === InputOpcode.VAR_GET && val.inputs.a.inputs.variable.id === targetVar.id) {
+      op = 'xor';
+      exprNode = val.inputs.b;
+    } else if (val.inputs.b.opcode === InputOpcode.VAR_GET && val.inputs.b.inputs.variable.id === targetVar.id) {
+      op = 'xor';
+      exprNode = val.inputs.a;
+    }
+  }
+  if (!op || !exprNode) return null;
+  return {
+    targetVar,
+    op,
+    exprNode,
+    negate
+  };
+};
+
+/**
+ * Analyze a CONTROL_REPEAT or CONTROL_FOR IR node for conflict-free auto-parallelization.
+ * @param {object} node IntermediateStackBlock for CONTROL_REPEAT or CONTROL_FOR.
+ * @param {boolean} isFor True for CONTROL_FOR, false for CONTROL_REPEAT.
+ * @returns {object|null} Parallel plan or null if loop has conflicting/VM-only operations.
+ */
+const analyzeParallelLoop = (node, isFor) => {
+  const body = node.inputs && node.inputs.do && node.inputs.do.blocks;
+  if (!body || body.length !== 1) return null;
+  const stmt = body[0];
+  const loopVar = isFor ? node.inputs.variable : null;
+  const loopVarId = loopVar ? loopVar.id : null;
+
+  // Pattern 1: Pure variable reduction (sum / product / xor)
+  const red = matchReductionAssign(stmt, loopVarId);
+  if (red) {
+    const ctx = {
+      loopVarId,
+      forbiddenReadIds: new Set([red.targetVar.id]),
+      envMap: new Map(),
+      envVars: [],
+      hasHeavyOp: false,
+      isStringOutput: false
+    };
+    const expr = transpileInput(red.exprNode, ctx);
+    if (!expr) return null;
+    return {
+      kind: 'reduce',
+      op: red.op,
+      targetVar: red.targetVar,
+      loopVar,
+      expr: red.negate ? "(-(".concat(expr, "))") : expr,
+      envVars: ctx.envVars,
+      threshold: ctx.hasHeavyOp ? 16 : 8192
+    };
+  }
+
+  // Pattern 2: Pure list fill (`add (expr) to [list]`)
+  if (stmt.opcode === StackOpcode.LIST_ADD) {
+    const listVar = stmt.inputs.list;
+    const ctx = {
+      loopVarId,
+      forbiddenReadIds: null,
+      envMap: new Map(),
+      envVars: [],
+      hasHeavyOp: false,
+      isStringOutput: false
+    };
+    const expr = transpileInput(stmt.inputs.item, ctx);
+    if (!expr) return null;
+    return {
+      kind: 'list_fill',
+      listVar,
+      loopVar,
+      expr,
+      envVars: ctx.envVars,
+      isStringOutput: ctx.isStringOutput,
+      threshold: ctx.hasHeavyOp ? 16 : 8192
+    };
+  }
+
+  // Pattern 3: Indexed list replace (`replace item (i) of [list] with (expr)`)
+  if (isFor && stmt.opcode === StackOpcode.LIST_REPLACE) {
+    const idxNode = stmt.inputs.index;
+    if (!idxNode || idxNode.opcode !== InputOpcode.VAR_GET || idxNode.inputs.variable.id !== loopVarId) {
+      return null;
+    }
+    const listVar = stmt.inputs.list;
+    const ctx = {
+      loopVarId,
+      forbiddenReadIds: null,
+      envMap: new Map(),
+      envVars: [],
+      hasHeavyOp: false,
+      isStringOutput: false
+    };
+    const expr = transpileInput(stmt.inputs.item, ctx);
+    if (!expr) return null;
+    return {
+      kind: 'list_replace',
+      listVar,
+      loopVar,
+      expr,
+      envVars: ctx.envVars,
+      isStringOutput: ctx.isStringOutput,
+      threshold: ctx.hasHeavyOp ? 16 : 8192
+    };
+  }
+  return null;
+};
+module.exports = {
+  analyzeParallelLoop
+};
+
+/***/ }),
+
 /***/ "./node_modules/scratch-vm/src/compiler/compat-block-utility.js":
 /*!**********************************************************************!*\
   !*** ./node_modules/scratch-vm/src/compiler/compat-block-utility.js ***!
@@ -170221,7 +170671,8 @@ runtimeFunctions.waitThreads = "const waitThreads = function*(threads) {\n    co
  * @param {*|null} branchInfo Extra information object for CONDITIONAL and LOOP blocks. See createBranchInfo().
  * @returns {*} the value returned by the block, if any.
  */
-runtimeFunctions.executeInCompatibilityLayer = "let hasResumedFromPromise = false;\nconst waitPromise = function*(promise) {\n    const thread = globalState.thread;\n    let returnValue;\n\n    // enter STATUS_PROMISE_WAIT and yield\n    // this will stop script execution until the promise handlers reset the thread status\n    // because promise handlers might execute immediately, configure thread.status here\n    thread.status = 1; // STATUS_PROMISE_WAIT\n\n    promise\n        .then(value => {\n            returnValue = value;\n            thread.status = 0; // STATUS_RUNNING\n        }, error => {\n            thread.status = 0; // STATUS_RUNNING\n            globalState.log.warn('Promise rejected in compiled script:', error);\n            returnValue = '' + error;\n            thread.status = 0; // STATUS_RUNNING\n        });\n\n    yield;\n\n    return returnValue;\n};\nconst isPromise = value => (\n    // see engine/execute.js\n    value !== null &&\n    typeof value === 'object' &&\n    typeof value.then === 'function'\n);\nconst executeInCompatibilityLayer = function*(inputs, blockFunction, isWarp, useFlags, blockId, branchInfo) {\n    const thread = globalState.thread;\n    const blockUtility = globalState.blockUtility;\n    const stackFrame = branchInfo ? branchInfo.stackFrame : {};\n\n    const finish = (returnValue) => {\n        if (branchInfo) {\n            if (typeof returnValue === 'undefined' && blockUtility._startedBranch) {\n                branchInfo.isLoop = blockUtility._startedBranch[1];\n                return blockUtility._startedBranch[0];\n            }\n            branchInfo.isLoop = branchInfo.defaultIsLoop;\n            return returnValue;\n        }\n        return returnValue;\n    };\n\n    const executeBlock = () => {\n        blockUtility.init(thread, blockId, stackFrame);\n        return blockFunction(inputs, blockUtility);\n    };\n\n    let returnValue = executeBlock();\n    if (isPromise(returnValue)) {\n        returnValue = finish(yield* waitPromise(returnValue));\n        if (useFlags) hasResumedFromPromise = true;\n        return returnValue;\n    }\n\n    if (thread.status === 1 /* STATUS_PROMISE_WAIT */ || thread.status === 4 /* STATUS_DONE */) {\n        // Something external is forcing us to stop\n        yield;\n        // Make up a return value because whatever is forcing us to stop can't specify one\n        return '';\n    }\n\n    while (thread.status === 2 /* STATUS_YIELD */ || thread.status === 3 /* STATUS_YIELD_TICK */) {\n        // Yielded threads will run next iteration.\n        if (thread.status === 2 /* STATUS_YIELD */) {\n            thread.status = 0; // STATUS_RUNNING\n            // Yield back to the event loop when stuck or not in warp mode.\n            if (!isWarp || isStuck()) {\n                yield;\n            }\n        } else {\n            // status is STATUS_YIELD_TICK, always yield to the event loop\n            yield;\n        }\n\n        returnValue = executeBlock();\n        if (isPromise(returnValue)) {\n            returnValue = finish(yield* waitPromise(returnValue));\n            if (useFlags) hasResumedFromPromise = true;\n            return returnValue;\n        }\n\n        if (thread.status === 1 /* STATUS_PROMISE_WAIT */ || thread.status === 4 /* STATUS_DONE */) {\n            yield;\n            return finish('');\n        }\n    }\n\n    // todo: do we have to do anything extra if status is STATUS_DONE?\n\n    return finish(returnValue);\n}";
+runtimeFunctions.waitPromise = "const waitPromise = function*(promise) {\n    const thread = globalState.thread;\n    let returnValue;\n\n    // enter STATUS_PROMISE_WAIT and yield\n    // this will stop script execution until the promise handlers reset the thread status\n    // because promise handlers might execute immediately, configure thread.status here\n    thread.status = 1; // STATUS_PROMISE_WAIT\n\n    promise\n        .then(value => {\n            returnValue = value;\n            thread.status = 0; // STATUS_RUNNING\n        }, error => {\n            thread.status = 0; // STATUS_RUNNING\n            globalState.log.warn('Promise rejected in compiled script:', error);\n            returnValue = '' + error;\n            thread.status = 0; // STATUS_RUNNING\n        });\n\n    yield;\n\n    return returnValue;\n};";
+runtimeFunctions.executeInCompatibilityLayer = "let hasResumedFromPromise = false;\nconst isPromise = value => (\n    // see engine/execute.js\n    value !== null &&\n    typeof value === 'object' &&\n    typeof value.then === 'function'\n);\nconst executeInCompatibilityLayer = function*(inputs, blockFunction, isWarp, useFlags, blockId, branchInfo) {\n    const thread = globalState.thread;\n    const blockUtility = globalState.blockUtility;\n    const stackFrame = branchInfo ? branchInfo.stackFrame : {};\n\n    const finish = (returnValue) => {\n        if (branchInfo) {\n            if (typeof returnValue === 'undefined' && blockUtility._startedBranch) {\n                branchInfo.isLoop = blockUtility._startedBranch[1];\n                return blockUtility._startedBranch[0];\n            }\n            branchInfo.isLoop = branchInfo.defaultIsLoop;\n            return returnValue;\n        }\n        return returnValue;\n    };\n\n    const executeBlock = () => {\n        blockUtility.init(thread, blockId, stackFrame);\n        return blockFunction(inputs, blockUtility);\n    };\n\n    let returnValue = executeBlock();\n    if (isPromise(returnValue)) {\n        returnValue = finish(yield* waitPromise(returnValue));\n        if (useFlags) hasResumedFromPromise = true;\n        return returnValue;\n    }\n\n    if (thread.status === 1 /* STATUS_PROMISE_WAIT */ || thread.status === 4 /* STATUS_DONE */) {\n        // Something external is forcing us to stop\n        yield;\n        // Make up a return value because whatever is forcing us to stop can't specify one\n        return '';\n    }\n\n    while (thread.status === 2 /* STATUS_YIELD */ || thread.status === 3 /* STATUS_YIELD_TICK */) {\n        // Yielded threads will run next iteration.\n        if (thread.status === 2 /* STATUS_YIELD */) {\n            thread.status = 0; // STATUS_RUNNING\n            // Yield back to the event loop when stuck or not in warp mode.\n            if (!isWarp || isStuck()) {\n                yield;\n            }\n        } else {\n            // status is STATUS_YIELD_TICK, always yield to the event loop\n            yield;\n        }\n\n        returnValue = executeBlock();\n        if (isPromise(returnValue)) {\n            returnValue = finish(yield* waitPromise(returnValue));\n            if (useFlags) hasResumedFromPromise = true;\n            return returnValue;\n        }\n\n        if (thread.status === 1 /* STATUS_PROMISE_WAIT */ || thread.status === 4 /* STATUS_DONE */) {\n            yield;\n            return finish('');\n        }\n    }\n\n    // todo: do we have to do anything extra if status is STATUS_DONE?\n\n    return finish(returnValue);\n}";
 
 /**
  * @param {boolean} isLoop True if the block is a LOOP by default (can be overridden by startBranch() call)
@@ -170498,17 +170949,19 @@ const _require = __webpack_require__(/*! ./enums.js */ "./node_modules/scratch-v
   StackOpcode = _require.StackOpcode,
   InputOpcode = _require.InputOpcode,
   InputType = _require.InputType;
+const _require2 = __webpack_require__(/*! ./auto-parallel */ "./node_modules/scratch-vm/src/compiler/auto-parallel.js"),
+  analyzeParallelLoop = _require2.analyzeParallelLoop;
 const oldCompilerCompatibility = __webpack_require__(/*! ./old-compiler-compatibility.js */ "./node_modules/scratch-vm/src/compiler/old-compiler-compatibility.js");
 const Sampler = __webpack_require__(/*! ../engine/tw-sampler.js */ "./node_modules/scratch-vm/src/engine/tw-sampler.js");
 
 // These imports are used by jsdoc comments but eslint doesn't know that
 /* eslint-disable no-unused-vars */
-const _require2 = __webpack_require__(/*! ./intermediate */ "./node_modules/scratch-vm/src/compiler/intermediate.js"),
-  IntermediateStackBlock = _require2.IntermediateStackBlock,
-  IntermediateInput = _require2.IntermediateInput,
-  IntermediateStack = _require2.IntermediateStack,
-  IntermediateScript = _require2.IntermediateScript,
-  IntermediateRepresentation = _require2.IntermediateRepresentation;
+const _require3 = __webpack_require__(/*! ./intermediate */ "./node_modules/scratch-vm/src/compiler/intermediate.js"),
+  IntermediateStackBlock = _require3.IntermediateStackBlock,
+  IntermediateInput = _require3.IntermediateInput,
+  IntermediateStack = _require3.IntermediateStack,
+  IntermediateScript = _require3.IntermediateScript,
+  IntermediateRepresentation = _require3.IntermediateRepresentation;
 /* eslint-enable no-unused-vars */
 
 /**
@@ -171162,6 +171615,7 @@ class JSGenerator {
         break;
       case StackOpcode.CONTROL_FOR:
         {
+          const isAutoParallel = typeof this.emitAutoParallelLoop === 'function' && this.emitAutoParallelLoop(node, true);
           const index = this.localVariables.next();
           this.source += "var ".concat(index, " = 0; ");
           this.source += "while (".concat(index, " < ").concat(this.descendInput(node.count), ") { ");
@@ -171170,6 +171624,7 @@ class JSGenerator {
           this.descendStack(node.do, new Frame(true));
           this.yieldLoop();
           this.source += '}\n';
+          if (isAutoParallel) this.source += '}\n';
           break;
         }
       case StackOpcode.CONTROL_IF_ELSE:
@@ -171185,6 +171640,7 @@ class JSGenerator {
         break;
       case StackOpcode.CONTROL_REPEAT:
         {
+          const isAutoParallel = typeof this.emitAutoParallelLoop === 'function' && this.emitAutoParallelLoop(node, false);
           const i = this.localVariables.next();
           if (node.times.isAlwaysType(InputType.NUMBER_INT | InputType.NUMBER_INF)) {
             this.source += "for (var ".concat(i, " = ").concat(this.descendInput(node.times), "; ").concat(i, " > 0; ").concat(i, "--) {\n");
@@ -171194,6 +171650,7 @@ class JSGenerator {
           this.descendStack(node.do, new Frame(true));
           this.yieldLoop();
           this.source += "}\n";
+          if (isAutoParallel) this.source += '}\n';
           break;
         }
       case StackOpcode.CONTROL_STOP_ALL:
@@ -173844,6 +174301,60 @@ class Blocks {
    * Block management: change block field values
    * @param {!object} args Blockly change event to be processed
    */
+
+  /**
+   * Batch-create blocks from a deserialized SB3 block map with a single
+   * cache reset and projectChanged emission.
+   * @param {!object} blocksMap Map of blockId -> block JSON.
+   * @param {?Set<string>} extensionIDs Optional set to collect extension IDs.
+   * @param {?Function} getExtensionIdForOpcode Optional opcode -> extId resolver.
+   */
+  createBlocksBatch(blocksMap, extensionIDs, getExtensionIdForOpcode) {
+    const ids = Object.keys(blocksMap);
+    let added = false;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (id === '__proto__') continue;
+      const block = blocksMap[id];
+      if (!block || Array.isArray(block)) continue;
+      if (!Object.prototype.hasOwnProperty.call(this._blocks, id)) {
+        this._blocks[id] = block;
+        if (block.topLevel) {
+          this._addScript(id);
+        }
+        added = true;
+      }
+
+      // Inline Spork compatibility fixes
+      const opcode = block.opcode;
+      if (opcode === 'procedures_prototype') {
+        block.shadow = true;
+      } else if (opcode === 'argument_reporter_string_number' || opcode === 'argument_reporter_boolean') {
+        const parent = blocksMap[block.parent];
+        if (parent && parent.opcode === 'procedures_prototype') {
+          block.shadow = true;
+        }
+      } else if (opcode === 'control_stop' && !block.mutation) {
+        const stopOption = block.fields && block.fields.STOP_OPTION && block.fields.STOP_OPTION.value;
+        const hasNext = stopOption === 'other scripts in sprite' || stopOption === 'other scripts in stage';
+        block.mutation = {
+          tagName: 'mutation',
+          hasnext: hasNext ? 'true' : 'false',
+          children: []
+        };
+      }
+      if (extensionIDs && getExtensionIdForOpcode) {
+        const extId = getExtensionIdForOpcode(opcode);
+        if (extId) {
+          extensionIDs.add(extId);
+        }
+      }
+    }
+    if (added) {
+      this.resetCache();
+      this.emitProjectChanged();
+    }
+  }
   changeBlock(args) {
     // Validate
     if (['field', 'mutation', 'checkbox'].indexOf(args.element) === -1) return;
@@ -176209,6 +176720,8 @@ class Runtime extends EventEmitter {
     /** @type {Object.<string, Object>} */
     this._ttwSha256 = __webpack_require__(/*! ../extensions/surge */ "./node_modules/scratch-vm/src/extensions/surge/index.js").sha256Hex;
     this._ttwRxHash = __webpack_require__(/*! ../extensions/surge */ "./node_modules/scratch-vm/src/extensions/surge/index.js").rxHashHex;
+    this.surgeWorkerPool = __webpack_require__(/*! ../extensions/surge */ "./node_modules/scratch-vm/src/extensions/surge/index.js").workerPool;
+    this.surgeAutoParallel = true;
     this.ioDevices = {
       clock: new Clock(this),
       cloud: new Cloud(this),
@@ -182076,7 +182589,11 @@ const defaultBuiltinExtensions = {
   gdxfor: () => __webpack_require__(/*! ../extensions/scratch3_gdx_for */ "./node_modules/scratch-vm/src/extensions/scratch3_gdx_for/index.js"),
   // tw: core extension
   tw: () => __webpack_require__(/*! ../extensions/tw */ "./node_modules/scratch-vm/src/extensions/tw/index.js"),
-  surge: () => __webpack_require__(/*! ../extensions/surge */ "./node_modules/scratch-vm/src/extensions/surge/index.js")
+  surge: () => __webpack_require__(/*! ../extensions/surge */ "./node_modules/scratch-vm/src/extensions/surge/index.js"),
+  surgeBit: () => __webpack_require__(/*! ../extensions/surge-bit */ "./node_modules/scratch-vm/src/extensions/surge-bit/index.js"),
+  surgeHash: () => __webpack_require__(/*! ../extensions/surge-hash */ "./node_modules/scratch-vm/src/extensions/surge-hash/index.js"),
+  surgeData: () => __webpack_require__(/*! ../extensions/surge-data */ "./node_modules/scratch-vm/src/extensions/surge-data/index.js"),
+  surgeAi: () => __webpack_require__(/*! ../extensions/surge-ai */ "./node_modules/scratch-vm/src/extensions/surge-ai/index.js")
 };
 
 /**
@@ -195503,234 +196020,253 @@ module.exports = Scratch3WeDo2Blocks;
 
 /***/ }),
 
-/***/ "./node_modules/scratch-vm/src/extensions/surge/index.js":
-/*!***************************************************************!*\
-  !*** ./node_modules/scratch-vm/src/extensions/surge/index.js ***!
-  \***************************************************************/
+/***/ "./node_modules/scratch-vm/src/extensions/surge-ai/index.js":
+/*!******************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge-ai/index.js ***!
+  \******************************************************************/
 /*! no static exports found */
 /***/ (function(module, exports, __webpack_require__) {
 
-/* WEBPACK VAR INJECTION */(function(Buffer) {const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
+const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
 const ArgumentType = __webpack_require__(/*! ../../extension-support/argument-type */ "./node_modules/scratch-vm/src/extension-support/argument-type.js");
 const Cast = __webpack_require__(/*! ../../util/cast */ "./node_modules/scratch-vm/src/util/cast.js");
-const webgpuSha256 = __webpack_require__(/*! ./webgpu-sha256 */ "./node_modules/scratch-vm/src/extensions/surge/webgpu-sha256.js");
-
-// Surge lightning bolt icon (SVG data URI)
-const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0066ff"/><path fill="#fff" d="M18.5 4L8 18h7l-1.5 10L24 14h-7l1.5-10z"/></svg>'));
-
-// Precomputed SHA-256 round constants
-const SHA256_K = new Uint32Array([0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
-const SHA256_W = new Uint32Array(64);
-const SHA256_H = new Uint32Array(8);
-const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
-const sha256Hex = str => {
-  let bytes;
-  if (TEXT_ENCODER) {
-    bytes = TEXT_ENCODER.encode(str);
-  } else {
-    bytes = Buffer.from(str, 'utf8');
-  }
-  const len = bytes.length;
-  const bitLenHi = Math.floor(len * 8 / 0x100000000);
-  const bitLenLo = len * 8 >>> 0;
-  const paddedLen = (len + 8 >> 6) + 1 << 6;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[len] = 0x80;
-  padded[paddedLen - 8] = bitLenHi >>> 24 & 0xff;
-  padded[paddedLen - 7] = bitLenHi >>> 16 & 0xff;
-  padded[paddedLen - 6] = bitLenHi >>> 8 & 0xff;
-  padded[paddedLen - 5] = bitLenHi & 0xff;
-  padded[paddedLen - 4] = bitLenLo >>> 24 & 0xff;
-  padded[paddedLen - 3] = bitLenLo >>> 16 & 0xff;
-  padded[paddedLen - 2] = bitLenLo >>> 8 & 0xff;
-  padded[paddedLen - 1] = bitLenLo & 0xff;
-  SHA256_H[0] = 0x6a09e667;
-  SHA256_H[1] = 0xbb67ae85;
-  SHA256_H[2] = 0x3c6ef372;
-  SHA256_H[3] = 0xa54ff53a;
-  SHA256_H[4] = 0x510e527f;
-  SHA256_H[5] = 0x9b05688c;
-  SHA256_H[6] = 0x1f83d9ab;
-  SHA256_H[7] = 0x5be0cd19;
-  const W = SHA256_W;
-  const K = SHA256_K;
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) {
-      const j = offset + (i << 2);
-      W[i] = (padded[j] << 24 | padded[j + 1] << 16 | padded[j + 2] << 8 | padded[j + 3]) >>> 0;
-    }
-    for (let i = 16; i < 64; i++) {
-      const w15 = W[i - 15];
-      const w2 = W[i - 2];
-      const s0 = (w15 >>> 7 | w15 << 25) ^ (w15 >>> 18 | w15 << 14) ^ w15 >>> 3;
-      const s1 = (w2 >>> 17 | w2 << 15) ^ (w2 >>> 19 | w2 << 13) ^ w2 >>> 10;
-      W[i] = W[i - 16] + s0 + W[i - 7] + s1 >>> 0;
-    }
-    let a = SHA256_H[0];
-    let b = SHA256_H[1];
-    let c = SHA256_H[2];
-    let d = SHA256_H[3];
-    let e = SHA256_H[4];
-    let f = SHA256_H[5];
-    let g = SHA256_H[6];
-    let h = SHA256_H[7];
-    for (let i = 0; i < 64; i++) {
-      const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7);
-      const ch = e & f ^ ~e & g;
-      const temp1 = h + S1 + ch + K[i] + W[i] >>> 0;
-      const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10);
-      const maj = a & b ^ a & c ^ b & c;
-      const temp2 = S0 + maj >>> 0;
-      h = g;
-      g = f;
-      f = e;
-      e = d + temp1 >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = temp1 + temp2 >>> 0;
-    }
-    SHA256_H[0] = SHA256_H[0] + a >>> 0;
-    SHA256_H[1] = SHA256_H[1] + b >>> 0;
-    SHA256_H[2] = SHA256_H[2] + c >>> 0;
-    SHA256_H[3] = SHA256_H[3] + d >>> 0;
-    SHA256_H[4] = SHA256_H[4] + e >>> 0;
-    SHA256_H[5] = SHA256_H[5] + f >>> 0;
-    SHA256_H[6] = SHA256_H[6] + g >>> 0;
-    SHA256_H[7] = SHA256_H[7] + h >>> 0;
-  }
-  let out = '';
-  for (let i = 0; i < 8; i++) {
-    out += SHA256_H[i].toString(16).padStart(8, '0');
-  }
-  return out;
-};
-
-// Monero/RandomX-style CPU memory-hard hash (64 KiB L1/L2 scratchpad, 4096 random-walk steps, zero per-call GC)
-const RX_PAD = new Uint32Array(16384);
-const RX_S = new Uint32Array(8);
-const rxRotr = (x, n) => (x >>> n | x << 32 - n) >>> 0;
-const rxHashHex = str => {
-  const bytes = TEXT_ENCODER ? TEXT_ENCODER.encode(str) : Buffer.from(str, 'utf8');
-  const len = bytes.length;
-  RX_S[0] = 0x6a09e667;
-  RX_S[1] = 0xbb67ae85;
-  RX_S[2] = 0x3c6ef372;
-  RX_S[3] = 0xa54ff53a;
-  RX_S[4] = 0x510e527f;
-  RX_S[5] = 0x9b05688c;
-  RX_S[6] = 0x1f83d9ab;
-  RX_S[7] = 0x5be0cd19;
-
-  // Absorb input bytes into 8x32-bit state
-  for (let i = 0; i < len; i++) {
-    const lane = i & 7;
-    const b = bytes[i];
-    RX_S[lane] = Math.imul(RX_S[lane] ^ b + (i * 0x9e3779b1 >>> 0), 0x85ebca77) + rxRotr(RX_S[lane + 1 & 7], 11) >>> 0;
-  }
-  RX_S[0] = (RX_S[0] ^ len) >>> 0;
-  RX_S[4] = RX_S[4] + Math.imul(len | 1, 0xc2b2ae3d) >>> 0;
-
-  // Fill 64 KiB scratchpad
-  let s0 = RX_S[0];
-  let s1 = RX_S[1];
-  let s2 = RX_S[2];
-  let s3 = RX_S[3];
-  let s4 = RX_S[4];
-  let s5 = RX_S[5];
-  let s6 = RX_S[6];
-  let s7 = RX_S[7];
-  const pad = RX_PAD;
-  for (let i = 0; i < 16384; i += 8) {
-    s0 = Math.imul(s0 ^ s7 + i, 0x9e3779b1) + rxRotr(s1, 13) >>> 0;
-    s1 = (s1 + s0 ^ rxRotr(s2, 7)) >>> 0;
-    s2 = (Math.imul(s2 + s1, 0x85ebca77) ^ s3) >>> 0;
-    s3 = rxRotr(s3 ^ s2, 17) + s4 >>> 0;
-    s4 = Math.imul(s4 ^ s3, 0xc2b2ae3d) + s5 >>> 0;
-    s5 = (s5 + s4 ^ rxRotr(s6, 5)) >>> 0;
-    s6 = (Math.imul(s6 + s5, 0x27d4eb2f) ^ s7) >>> 0;
-    s7 = rxRotr(s7 ^ s6, 19) + s0 >>> 0;
-    pad[i] = s0;
-    pad[i + 1] = s1;
-    pad[i + 2] = s2;
-    pad[i + 3] = s3;
-    pad[i + 4] = s4;
-    pad[i + 5] = s5;
-    pad[i + 6] = s6;
-    pad[i + 7] = s7;
-  }
-
-  // 4096 random-walk memory-hard iterations with data-dependent branching
-  for (let step = 0; step < 4096; step++) {
-    const idx = (s0 ^ s4) & 0x3FFF;
-    const idx2 = idx ^ 1;
-    const m = pad[idx];
-    const m2 = pad[idx2];
-    const op = m & 3;
-    if (op === 0) {
-      s0 = Math.imul(s0 ^ m, 0x9e3779b1) + rxRotr(s1, 13) >>> 0;
-      s4 = (s4 ^ s0 ^ m2) >>> 0;
-    } else if (op === 1) {
-      s1 = (Math.imul(s1 + m, 0x85ebca77) ^ rxRotr(s2, 7)) >>> 0;
-      s5 = s5 + s1 + m2 >>> 0;
-    } else if (op === 2) {
-      s2 = rxRotr(s2 ^ m, 11) + Math.imul(s3, 0xc2b2ae3d) >>> 0;
-      s6 = (s6 ^ s2 + m2) >>> 0;
-    } else {
-      s3 = (Math.imul(s3 ^ m2, 0x27d4eb2f) ^ s0 >>> 5) >>> 0;
-      s7 = s7 + (s3 ^ m) >>> 0;
-    }
-    pad[idx] = (s0 ^ s4 ^ m2) >>> 0;
-    pad[idx2] = s1 + s5 + m >>> 0;
-    const tmp = s0;
-    s0 = (s1 ^ s6) >>> 0;
-    s1 = s2 + s7 >>> 0;
-    s2 = s3;
-    s3 = tmp;
-  }
-
-  // Fold scratchpad back into final 256-bit state
-  for (let i = 0; i < 16384; i += 8) {
-    s0 = Math.imul(s0 ^ pad[i], 0x9e3779b1) + rxRotr(s7, 9) >>> 0;
-    s1 = (s1 + pad[i + 1] ^ rxRotr(s0, 13)) >>> 0;
-    s2 = Math.imul(s2 ^ pad[i + 2], 0x85ebca77) + s1 >>> 0;
-    s3 = (s3 + pad[i + 3] ^ rxRotr(s2, 7)) >>> 0;
-    s4 = Math.imul(s4 ^ pad[i + 4], 0xc2b2ae3d) + s3 >>> 0;
-    s5 = (s5 + pad[i + 5] ^ rxRotr(s4, 17)) >>> 0;
-    s6 = Math.imul(s6 ^ pad[i + 6], 0x27d4eb2f) + s5 >>> 0;
-    s7 = (s7 + pad[i + 7] ^ rxRotr(s6, 11)) >>> 0;
-  }
-  RX_S[0] = s0;
-  RX_S[1] = s1;
-  RX_S[2] = s2;
-  RX_S[3] = s3;
-  RX_S[4] = s4;
-  RX_S[5] = s5;
-  RX_S[6] = s6;
-  RX_S[7] = s7;
-  let out = '';
-  for (let i = 0; i < 8; i++) {
-    out += RX_S[i].toString(16).padStart(8, '0');
-  }
-  return out;
-};
-
-/**
- * Class for TurboTurboWarp Surge custom high-speed blocks.
- */
-class SurgeBlocks {
+const _require = __webpack_require__(/*! ../surge/nn */ "./node_modules/scratch-vm/src/extensions/surge/nn.js"),
+  NeuralNetwork = _require.NeuralNetwork,
+  parseVector = _require.parseVector,
+  parseLayers = _require.parseLayers,
+  parseDataset = _require.parseDataset;
+const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#7c3aed"/><circle cx="9" cy="10" r="2.2" fill="#fff"/><circle cx="9" cy="22" r="2.2" fill="#fff"/><circle cx="16" cy="16" r="2.4" fill="#fff"/><circle cx="23" cy="11" r="2.2" fill="#fff"/><circle cx="23" cy="21" r="2.2" fill="#fff"/><path stroke="#fff" stroke-width="1.5" d="M9 10l7 6-7 6m7-6l7-5m-7 5l7 5"/></svg>'));
+class SurgeAiBlocks {
   constructor(runtime) {
     this.runtime = runtime;
-    this._sha256 = sha256Hex;
+    // Strictly lazy: nothing allocated until nnCreate or nnImport is called
+    this._nns = null;
   }
   getInfo() {
     return {
-      id: 'surge',
-      name: 'Surge',
-      color1: '#0066ff',
-      color2: '#0052cc',
-      color3: '#003d99',
+      id: 'surgeAi',
+      name: 'Surge AI',
+      color1: '#7c3aed',
+      color2: '#6d28d9',
+      color3: '#5b21b6',
+      menuIconURI: iconURI,
+      blockIconURI: iconURI,
+      blocks: [{
+        opcode: 'nnCreate',
+        text: 'nn create [NAME] layers [LAYERS] act [ACT]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          },
+          LAYERS: {
+            type: ArgumentType.STRING,
+            defaultValue: '2,8,1'
+          },
+          ACT: {
+            type: ArgumentType.STRING,
+            menu: 'activation',
+            defaultValue: 'tanh'
+          }
+        }
+      }, {
+        opcode: 'nnTrain',
+        text: 'nn [NAME] train [INPUTS] target [TARGETS] lr [LR]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          },
+          INPUTS: {
+            type: ArgumentType.STRING,
+            defaultValue: '1,0'
+          },
+          TARGETS: {
+            type: ArgumentType.STRING,
+            defaultValue: '1'
+          },
+          LR: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '0.1'
+          }
+        }
+      }, {
+        opcode: 'nnTrainBatch',
+        text: 'nn [NAME] train epochs [EPOCHS] data [DATA] lr [LR]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          },
+          EPOCHS: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '500'
+          },
+          DATA: {
+            type: ArgumentType.STRING,
+            defaultValue: '0,0:0;0,1:1;1,0:1;1,1:0'
+          },
+          LR: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '0.2'
+          }
+        }
+      }, {
+        opcode: 'nnPredict',
+        text: 'nn [NAME] predict [INPUTS]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          },
+          INPUTS: {
+            type: ArgumentType.STRING,
+            defaultValue: '1,0'
+          }
+        }
+      }, {
+        opcode: 'nnLoss',
+        text: 'nn [NAME] loss',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          }
+        }
+      }, {
+        opcode: 'nnExport',
+        text: 'nn [NAME] to json',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          }
+        }
+      }, {
+        opcode: 'nnImport',
+        text: 'nn [NAME] from json [JSON]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          },
+          JSON: {
+            type: ArgumentType.STRING,
+            defaultValue: '{}'
+          }
+        }
+      }, {
+        opcode: 'nnDelete',
+        text: 'nn delete [NAME]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'net'
+          }
+        }
+      }],
+      menus: {
+        activation: {
+          acceptReporters: true,
+          items: ['tanh', 'sigmoid', 'relu', 'linear']
+        }
+      }
+    };
+  }
+  _getNet(name) {
+    return this._nns ? this._nns.get(name) || null : null;
+  }
+  nnCreate(args) {
+    const name = Cast.toString(args.NAME);
+    const layers = parseLayers(args.LAYERS);
+    const act = Cast.toString(args.ACT) || 'tanh';
+    if (!this._nns) this._nns = new Map();
+    this._nns.set(name, new NeuralNetwork(layers, act));
+  }
+  nnTrain(args) {
+    const net = this._getNet(Cast.toString(args.NAME));
+    if (!net) return;
+    const inp = parseVector(args.INPUTS);
+    const tgt = parseVector(args.TARGETS);
+    const lr = Cast.toNumber(args.LR) || 0.1;
+    net.trainStep(inp, tgt, lr);
+  }
+  nnTrainBatch(args) {
+    const net = this._getNet(Cast.toString(args.NAME));
+    if (!net) return;
+    const samples = parseDataset(args.DATA);
+    const epochs = Cast.toNumber(args.EPOCHS) || 1;
+    const lr = Cast.toNumber(args.LR) || 0.1;
+    net.trainBatch(samples, epochs, lr);
+  }
+  nnPredict(args) {
+    const net = this._getNet(Cast.toString(args.NAME));
+    if (!net) return 0;
+    const out = net.forward(parseVector(args.INPUTS));
+    if (out.length === 0) return 0;
+    if (out.length === 1) return out[0];
+    const parts = new Array(out.length);
+    for (let i = 0; i < out.length; i++) parts[i] = out[i];
+    return parts.join(',');
+  }
+  nnLoss(args) {
+    const net = this._getNet(Cast.toString(args.NAME));
+    return net ? net.lastLoss : 0;
+  }
+  nnExport(args) {
+    const net = this._getNet(Cast.toString(args.NAME));
+    return net ? net.toJSON() : '{}';
+  }
+  nnImport(args) {
+    const name = Cast.toString(args.NAME);
+    try {
+      const net = NeuralNetwork.fromJSON(Cast.toString(args.JSON));
+      if (!this._nns) this._nns = new Map();
+      this._nns.set(name, net);
+    } catch (e) {
+      // Ignore invalid JSON
+    }
+  }
+  nnDelete(args) {
+    if (!this._nns) return;
+    this._nns.delete(Cast.toString(args.NAME));
+    if (this._nns.size === 0) this._nns = null;
+  }
+}
+module.exports = SurgeAiBlocks;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge-bit/index.js":
+/*!*******************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge-bit/index.js ***!
+  \*******************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
+const ArgumentType = __webpack_require__(/*! ../../extension-support/argument-type */ "./node_modules/scratch-vm/src/extension-support/argument-type.js");
+const Cast = __webpack_require__(/*! ../../util/cast */ "./node_modules/scratch-vm/src/util/cast.js");
+const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0d9488"/><path fill="#fff" d="M8 10h6v4H8zm10 0h6v4h-6zM8 18h6v4H8zm10 0h6v4h-6z"/></svg>'));
+class SurgeBitBlocks {
+  constructor(runtime) {
+    this.runtime = runtime;
+  }
+  getInfo() {
+    return {
+      id: 'surgeBit',
+      name: 'Surge Bit',
+      color1: '#0d9488',
+      color2: '#0f766e',
+      color3: '#115e59',
       menuIconURI: iconURI,
       blockIconURI: iconURI,
       blocks: [{
@@ -195841,7 +196377,1243 @@ class SurgeBlocks {
             defaultValue: '1'
           }
         }
+      }]
+    };
+  }
+  bitAnd(args) {
+    return ((Cast.toNumber(args.A) | 0) & (Cast.toNumber(args.B) | 0)) >>> 0;
+  }
+  bitOr(args) {
+    return (Cast.toNumber(args.A) | 0 | (Cast.toNumber(args.B) | 0)) >>> 0;
+  }
+  bitXor(args) {
+    return ((Cast.toNumber(args.A) | 0) ^ (Cast.toNumber(args.B) | 0)) >>> 0;
+  }
+  bitNot(args) {
+    return ~(Cast.toNumber(args.A) | 0) >>> 0;
+  }
+  bitLsh(args) {
+    return (Cast.toNumber(args.A) | 0) << ((Cast.toNumber(args.B) | 0) & 31) >>> 0;
+  }
+  bitRsh(args) {
+    return (Cast.toNumber(args.A) | 0) >>> ((Cast.toNumber(args.B) | 0) & 31);
+  }
+  bitSar(args) {
+    return (Cast.toNumber(args.A) | 0) >> ((Cast.toNumber(args.B) | 0) & 31);
+  }
+  rotr(args) {
+    const a = Cast.toNumber(args.A) | 0;
+    const b = (Cast.toNumber(args.B) | 0) & 31;
+    return (a >>> b | a << 32 - b) >>> 0;
+  }
+}
+module.exports = SurgeBitBlocks;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge-data/index.js":
+/*!********************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge-data/index.js ***!
+  \********************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
+const ArgumentType = __webpack_require__(/*! ../../extension-support/argument-type */ "./node_modules/scratch-vm/src/extension-support/argument-type.js");
+const Cast = __webpack_require__(/*! ../../util/cast */ "./node_modules/scratch-vm/src/util/cast.js");
+const SurgeDataStore = __webpack_require__(/*! ../surge/containers */ "./node_modules/scratch-vm/src/extensions/surge/containers.js");
+const workerPool = __webpack_require__(/*! ../surge/worker-pool */ "./node_modules/scratch-vm/src/extensions/surge/worker-pool.js");
+const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#4f46e5"/><path fill="#fff" d="M8 9h16v3H8zm0 5.5h16v3H8zM8 20h16v3H8z"/></svg>'));
+const isAllNumeric = arr => {
+  const step = Math.max(1, Math.floor(arr.length / 64));
+  for (let i = 0; i < arr.length; i += step) {
+    if (typeof arr[i] !== 'number' || !Number.isFinite(arr[i])) return false;
+  }
+  for (let i = 0; i < arr.length; i++) {
+    if (typeof arr[i] !== 'number' || !Number.isFinite(arr[i])) return false;
+  }
+  return true;
+};
+class SurgeDataBlocks {
+  constructor(runtime) {
+    this.runtime = runtime;
+    // Strictly lazy: nothing allocated until a mutating block actually runs
+    this._store = null;
+  }
+  _maybeCleanup() {
+    if (this._store && this._store.isEmpty()) {
+      this._store = null;
+    }
+  }
+  _ensureStore() {
+    if (!this._store) {
+      this._store = new SurgeDataStore();
+    }
+    return this._store;
+  }
+  getInfo() {
+    return {
+      id: 'surgeData',
+      name: 'Surge Data',
+      color1: '#4f46e5',
+      color2: '#4338ca',
+      color3: '#3730a3',
+      menuIconURI: iconURI,
+      blockIconURI: iconURI,
+      blocks: [{
+        opcode: 'slistPush',
+        text: 'list [NAME] add [VALUE]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, {
+        opcode: 'slistGet',
+        text: 'list [NAME] item [INDEX]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          INDEX: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          }
+        }
+      }, {
+        opcode: 'slistSet',
+        text: 'list [NAME] replace [INDEX] with [VALUE]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          INDEX: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: 'world'
+          }
+        }
+      }, {
+        opcode: 'slistDelete',
+        text: 'list [NAME] delete [INDEX]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          INDEX: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          }
+        }
+      }, {
+        opcode: 'slistClear',
+        text: 'list [NAME] clear',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistLength',
+        text: 'list [NAME] length',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistContains',
+        text: 'list [NAME] contains [VALUE]?',
+        blockType: BlockType.BOOLEAN,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, {
+        opcode: 'slistIndexOf',
+        text: 'list [NAME] index of [VALUE]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, {
+        opcode: 'slistToJson',
+        text: 'list [NAME] to json',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistFromJson',
+        text: 'list [NAME] from json [JSON]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          JSON: {
+            type: ArgumentType.STRING,
+            defaultValue: '[1,2,3]'
+          }
+        }
+      }, {
+        opcode: 'slistInsert',
+        text: 'list [NAME] insert [VALUE] at [INDEX]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: 'x'
+          },
+          INDEX: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          }
+        }
+      }, {
+        opcode: 'slistSort',
+        text: 'list [NAME] sort [ORDER]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          ORDER: {
+            type: ArgumentType.STRING,
+            menu: 'sortOrder',
+            defaultValue: 'ascending'
+          }
+        }
+      }, {
+        opcode: 'slistReverse',
+        text: 'list [NAME] reverse',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistShuffle',
+        text: 'list [NAME] shuffle',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistUnique',
+        text: 'list [NAME] unique',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          }
+        }
+      }, {
+        opcode: 'slistSlice',
+        text: 'list [NAME] slice from [START] to [END]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          START: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          },
+          END: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '5'
+          }
+        }
+      }, {
+        opcode: 'slistJoin',
+        text: 'list [NAME] join by [SEP]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          SEP: {
+            type: ArgumentType.STRING,
+            defaultValue: ','
+          }
+        }
+      }, {
+        opcode: 'slistStats',
+        text: 'list [NAME] [OP]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'items'
+          },
+          OP: {
+            type: ArgumentType.STRING,
+            menu: 'statsOp',
+            defaultValue: 'sum'
+          }
+        }
       }, '---', {
+        opcode: 'dictSet',
+        text: 'dict [NAME] set [KEY] to [VALUE]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          },
+          KEY: {
+            type: ArgumentType.STRING,
+            defaultValue: 'score'
+          },
+          VALUE: {
+            type: ArgumentType.STRING,
+            defaultValue: '100'
+          }
+        }
+      }, {
+        opcode: 'dictGet',
+        text: 'dict [NAME] get [KEY]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          },
+          KEY: {
+            type: ArgumentType.STRING,
+            defaultValue: 'score'
+          }
+        }
+      }, {
+        opcode: 'dictHas',
+        text: 'dict [NAME] has [KEY]?',
+        blockType: BlockType.BOOLEAN,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          },
+          KEY: {
+            type: ArgumentType.STRING,
+            defaultValue: 'score'
+          }
+        }
+      }, {
+        opcode: 'dictDelete',
+        text: 'dict [NAME] delete [KEY]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          },
+          KEY: {
+            type: ArgumentType.STRING,
+            defaultValue: 'score'
+          }
+        }
+      }, {
+        opcode: 'dictClear',
+        text: 'dict [NAME] clear',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          }
+        }
+      }, {
+        opcode: 'dictSize',
+        text: 'dict [NAME] size',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          }
+        }
+      }, {
+        opcode: 'dictKeys',
+        text: 'dict [NAME] keys',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          }
+        }
+      }, {
+        opcode: 'dictToJson',
+        text: 'dict [NAME] to json',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          }
+        }
+      }, {
+        opcode: 'dictFromJson',
+        text: 'dict [NAME] from json [JSON]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          NAME: {
+            type: ArgumentType.STRING,
+            defaultValue: 'map'
+          },
+          JSON: {
+            type: ArgumentType.STRING,
+            defaultValue: '{"score":100}'
+          }
+        }
+      }],
+      menus: {
+        sortOrder: {
+          acceptReporters: true,
+          items: ['ascending', 'descending']
+        },
+        statsOp: {
+          acceptReporters: true,
+          items: ['sum', 'avg', 'min', 'max']
+        }
+      }
+    };
+  }
+  slistPush(args) {
+    this._ensureStore().listPush(Cast.toString(args.NAME), args.VALUE);
+  }
+  slistGet(args) {
+    if (!this._store) return '';
+    return this._store.listGet(Cast.toString(args.NAME), Cast.toNumber(args.INDEX));
+  }
+  slistSet(args) {
+    if (!this._store) return;
+    this._store.listSet(Cast.toString(args.NAME), Cast.toNumber(args.INDEX), args.VALUE);
+  }
+  slistDelete(args) {
+    if (!this._store) return;
+    this._store.listDelete(Cast.toString(args.NAME), Cast.toNumber(args.INDEX));
+    this._maybeCleanup();
+  }
+  slistClear(args) {
+    if (!this._store) return;
+    this._store.listClear(Cast.toString(args.NAME));
+    this._maybeCleanup();
+  }
+  slistLength(args) {
+    if (!this._store) return 0;
+    return this._store.listLength(Cast.toString(args.NAME));
+  }
+  slistContains(args) {
+    if (!this._store) return false;
+    return this._store.listContains(Cast.toString(args.NAME), args.VALUE);
+  }
+  slistIndexOf(args) {
+    if (!this._store) return 0;
+    return this._store.listIndexOf(Cast.toString(args.NAME), args.VALUE);
+  }
+  slistToJson(args) {
+    if (!this._store) return '[]';
+    return this._store.listToJson(Cast.toString(args.NAME));
+  }
+  slistFromJson(args) {
+    this._ensureStore().listFromJson(Cast.toString(args.NAME), Cast.toString(args.JSON));
+  }
+  slistInsert(args) {
+    this._ensureStore().listInsert(Cast.toString(args.NAME), Cast.toNumber(args.INDEX), args.VALUE);
+  }
+  slistSort(args) {
+    if (!this._store) return;
+    const name = Cast.toString(args.NAME);
+    const desc = Cast.toString(args.ORDER) === 'descending';
+    const arr = this._store._lists && this._store._lists.get(name);
+    if (arr && arr.length >= 150000 && workerPool.getThreadCount() > 1 && isAllNumeric(arr)) {
+      return workerPool.listSort(arr, desc).then(sorted => {
+        for (let i = 0; i < sorted.length; i++) arr[i] = sorted[i];
+      });
+    }
+    this._store.listSort(name, desc);
+  }
+  slistReverse(args) {
+    if (!this._store) return;
+    this._store.listReverse(Cast.toString(args.NAME));
+  }
+  slistShuffle(args) {
+    if (!this._store) return;
+    this._store.listShuffle(Cast.toString(args.NAME));
+  }
+  slistUnique(args) {
+    if (!this._store) return;
+    this._store.listUnique(Cast.toString(args.NAME));
+  }
+  slistSlice(args) {
+    if (!this._store) return '[]';
+    return this._store.listSlice(Cast.toString(args.NAME), Cast.toNumber(args.START), Cast.toNumber(args.END));
+  }
+  slistJoin(args) {
+    if (!this._store) return '';
+    return this._store.listJoin(Cast.toString(args.NAME), Cast.toString(args.SEP));
+  }
+  slistStats(args) {
+    if (!this._store) return 0;
+    const name = Cast.toString(args.NAME);
+    const op = Cast.toString(args.OP);
+    const arr = this._store._lists && this._store._lists.get(name);
+    if (arr && arr.length >= 200000 && workerPool.getThreadCount() > 1 && isAllNumeric(arr)) {
+      if (op === 'sum' || op === 'avg' || op === 'min' || op === 'max') {
+        return workerPool.listReduce(op, arr);
+      }
+    }
+    return this._store.listStats(name, op);
+  }
+  dictSet(args) {
+    this._ensureStore().dictSet(Cast.toString(args.NAME), Cast.toString(args.KEY), args.VALUE);
+  }
+  dictGet(args) {
+    if (!this._store) return '';
+    return this._store.dictGet(Cast.toString(args.NAME), Cast.toString(args.KEY));
+  }
+  dictHas(args) {
+    if (!this._store) return false;
+    return this._store.dictHas(Cast.toString(args.NAME), Cast.toString(args.KEY));
+  }
+  dictDelete(args) {
+    if (!this._store) return;
+    this._store.dictDelete(Cast.toString(args.NAME), Cast.toString(args.KEY));
+    this._maybeCleanup();
+  }
+  dictClear(args) {
+    if (!this._store) return;
+    this._store.dictClear(Cast.toString(args.NAME));
+    this._maybeCleanup();
+  }
+  dictSize(args) {
+    if (!this._store) return 0;
+    return this._store.dictSize(Cast.toString(args.NAME));
+  }
+  dictKeys(args) {
+    if (!this._store) return '[]';
+    return this._store.dictKeys(Cast.toString(args.NAME));
+  }
+  dictToJson(args) {
+    if (!this._store) return '{}';
+    return this._store.dictToJson(Cast.toString(args.NAME));
+  }
+  dictFromJson(args) {
+    this._ensureStore().dictFromJson(Cast.toString(args.NAME), Cast.toString(args.JSON));
+  }
+}
+module.exports = SurgeDataBlocks;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge-hash/index.js":
+/*!********************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge-hash/index.js ***!
+  \********************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
+const ArgumentType = __webpack_require__(/*! ../../extension-support/argument-type */ "./node_modules/scratch-vm/src/extension-support/argument-type.js");
+const Cast = __webpack_require__(/*! ../../util/cast */ "./node_modules/scratch-vm/src/util/cast.js");
+const _require = __webpack_require__(/*! ../surge/hash-core */ "./node_modules/scratch-vm/src/extensions/surge/hash-core.js"),
+  sha256Hex = _require.sha256Hex,
+  rxHashHex = _require.rxHashHex;
+const webgpuSha256 = __webpack_require__(/*! ../surge/webgpu-sha256 */ "./node_modules/scratch-vm/src/extensions/surge/webgpu-sha256.js");
+const workerPool = __webpack_require__(/*! ../surge/worker-pool */ "./node_modules/scratch-vm/src/extensions/surge/worker-pool.js");
+const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#d97706"/><path fill="#fff" d="M11 7h2v18h-2zm8 0h2v18h-2zM7 12h18v2H7zm0 6h18v2H7z"/></svg>'));
+class SurgeHashBlocks {
+  constructor(runtime) {
+    this.runtime = runtime;
+  }
+  getInfo() {
+    return {
+      id: 'surgeHash',
+      name: 'Surge Hash',
+      color1: '#d97706',
+      color2: '#b45309',
+      color3: '#92400e',
+      menuIconURI: iconURI,
+      blockIconURI: iconURI,
+      blocks: [{
+        opcode: 'sha256',
+        text: 'sha256 [TEXT]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          TEXT: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, {
+        opcode: 'rxHash',
+        text: 'rxhash [TEXT]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          TEXT: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, '---', {
+        opcode: 'webgpuSupported',
+        text: 'webgpu supported?',
+        blockType: BlockType.BOOLEAN
+      }, {
+        opcode: 'sha256Gpu',
+        text: 'sha256 gpu [TEXT]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          TEXT: {
+            type: ArgumentType.STRING,
+            defaultValue: 'hello'
+          }
+        }
+      }, {
+        opcode: 'sha256Mine',
+        text: 'mine sha256 [PREFIX] zeros [ZEROS]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          PREFIX: {
+            type: ArgumentType.STRING,
+            defaultValue: 'surge'
+          },
+          ZEROS: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '3'
+          }
+        }
+      }, {
+        opcode: 'cpuThreads',
+        text: 'cpu threads',
+        blockType: BlockType.REPORTER
+      }, {
+        opcode: 'sha256MineCpu',
+        text: 'mine sha256 cpu [PREFIX] zeros [ZEROS]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          PREFIX: {
+            type: ArgumentType.STRING,
+            defaultValue: 'surge'
+          },
+          ZEROS: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '4'
+          }
+        }
+      }, {
+        opcode: 'rxHashMine',
+        text: 'mine rxhash [PREFIX] zeros [ZEROS]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          PREFIX: {
+            type: ArgumentType.STRING,
+            defaultValue: 'surge'
+          },
+          ZEROS: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '2'
+          }
+        }
+      }]
+    };
+  }
+  sha256(args) {
+    return sha256Hex(Cast.toString(args.TEXT));
+  }
+  rxHash(args) {
+    return rxHashHex(Cast.toString(args.TEXT));
+  }
+  webgpuSupported() {
+    return webgpuSha256.ensureReady();
+  }
+  sha256Gpu(args) {
+    return webgpuSha256.sha256Hex(Cast.toString(args.TEXT), sha256Hex);
+  }
+  sha256Mine(args) {
+    return webgpuSha256.mine(Cast.toString(args.PREFIX), Cast.toNumber(args.ZEROS), sha256Hex);
+  }
+  cpuThreads() {
+    return workerPool.getThreadCount();
+  }
+  sha256MineCpu(args) {
+    return workerPool.mineParallel('sha256', Cast.toString(args.PREFIX), Cast.toNumber(args.ZEROS));
+  }
+  rxHashMine(args) {
+    return workerPool.mineParallel('rx', Cast.toString(args.PREFIX), Cast.toNumber(args.ZEROS));
+  }
+}
+module.exports = SurgeHashBlocks;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge/containers.js":
+/*!********************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge/containers.js ***!
+  \********************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports) {
+
+/**
+ * Lazy in-memory Dictionary and Built-in List store for Surge Data.
+ * Nothing is allocated or injected into the project until actually mutated/used.
+ */
+class SurgeDataStore {
+  constructor() {
+    this._dicts = null;
+    this._lists = null;
+  }
+  isEmpty() {
+    return !this._dicts && !this._lists;
+  }
+  _ensureDict(name) {
+    if (!this._dicts) this._dicts = new Map();
+    let d = this._dicts.get(name);
+    if (!d) {
+      d = new Map();
+      this._dicts.set(name, d);
+    }
+    return d;
+  }
+  _getDict(name) {
+    return this._dicts ? this._dicts.get(name) || null : null;
+  }
+  dictSet(name, key, value) {
+    this._ensureDict(name).set(key, value);
+  }
+  dictGet(name, key) {
+    const d = this._getDict(name);
+    if (!d || !d.has(key)) return '';
+    return d.get(key);
+  }
+  dictHas(name, key) {
+    const d = this._getDict(name);
+    return Boolean(d && d.has(key));
+  }
+  dictDelete(name, key) {
+    const d = this._getDict(name);
+    if (!d) return;
+    d.delete(key);
+    if (d.size === 0) {
+      this._dicts.delete(name);
+      if (this._dicts.size === 0) this._dicts = null;
+    }
+  }
+  dictClear(name) {
+    if (!this._dicts) return;
+    this._dicts.delete(name);
+    if (this._dicts.size === 0) this._dicts = null;
+  }
+  dictSize(name) {
+    const d = this._getDict(name);
+    return d ? d.size : 0;
+  }
+  dictKeys(name) {
+    const d = this._getDict(name);
+    return d ? JSON.stringify(Array.from(d.keys())) : '[]';
+  }
+  dictToJson(name) {
+    const d = this._getDict(name);
+    if (!d) return '{}';
+    const obj = Object.create(null);
+    d.forEach((v, k) => {
+      obj[k] = v;
+    });
+    return JSON.stringify(obj);
+  }
+  dictFromJson(name, jsonStr) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(jsonStr));
+    } catch (e) {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const keys = Object.keys(parsed);
+    if (keys.length === 0) {
+      this.dictClear(name);
+      return;
+    }
+    const d = this._ensureDict(name);
+    d.clear();
+    for (let i = 0; i < keys.length; i++) {
+      d.set(keys[i], parsed[keys[i]]);
+    }
+  }
+  _ensureList(name) {
+    if (!this._lists) this._lists = new Map();
+    let arr = this._lists.get(name);
+    if (!arr) {
+      arr = [];
+      this._lists.set(name, arr);
+    }
+    return arr;
+  }
+  _getList(name) {
+    return this._lists ? this._lists.get(name) || null : null;
+  }
+  listPush(name, value) {
+    this._ensureList(name).push(value);
+  }
+  listGet(name, index1Based) {
+    const arr = this._getList(name);
+    if (!arr) return '';
+    const idx = Math.floor(index1Based) - 1;
+    if (idx < 0 || idx >= arr.length) return '';
+    return arr[idx];
+  }
+  listSet(name, index1Based, value) {
+    const arr = this._getList(name);
+    if (!arr) return;
+    const idx = Math.floor(index1Based) - 1;
+    if (idx >= 0 && idx < arr.length) {
+      arr[idx] = value;
+    }
+  }
+  listDelete(name, index1Based) {
+    const arr = this._getList(name);
+    if (!arr) return;
+    const idx = Math.floor(index1Based) - 1;
+    if (idx >= 0 && idx < arr.length) {
+      arr.splice(idx, 1);
+      if (arr.length === 0) {
+        this._lists.delete(name);
+        if (this._lists.size === 0) this._lists = null;
+      }
+    }
+  }
+  listClear(name) {
+    if (!this._lists) return;
+    this._lists.delete(name);
+    if (this._lists.size === 0) this._lists = null;
+  }
+  listLength(name) {
+    const arr = this._getList(name);
+    return arr ? arr.length : 0;
+  }
+  listContains(name, value) {
+    const arr = this._getList(name);
+    if (!arr) return false;
+    const target = String(value);
+    for (let i = 0; i < arr.length; i++) {
+      if (String(arr[i]) === target) return true;
+    }
+    return false;
+  }
+  listIndexOf(name, value) {
+    const arr = this._getList(name);
+    if (!arr) return 0;
+    const target = String(value);
+    for (let i = 0; i < arr.length; i++) {
+      if (String(arr[i]) === target) return i + 1;
+    }
+    return 0;
+  }
+  listToJson(name) {
+    const arr = this._getList(name);
+    return arr ? JSON.stringify(arr) : '[]';
+  }
+  listFromJson(name, jsonStr) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(jsonStr));
+    } catch (e) {
+      return;
+    }
+    if (!Array.isArray(parsed)) return;
+    if (parsed.length === 0) {
+      this.listClear(name);
+      return;
+    }
+    const arr = this._ensureList(name);
+    arr.length = 0;
+    for (let i = 0; i < parsed.length; i++) {
+      arr.push(parsed[i]);
+    }
+  }
+  listInsert(name, index1Based, value) {
+    const arr = this._ensureList(name);
+    const idx = Math.max(0, Math.min(arr.length, Math.floor(index1Based) - 1));
+    arr.splice(idx, 0, value);
+  }
+  listSort(name, descending) {
+    const arr = this._getList(name);
+    if (!arr || arr.length < 2) return;
+    const dir = descending ? -1 : 1;
+    arr.sort((a, b) => {
+      const na = Number(a);
+      const nb = Number(b);
+      if (a !== '' && b !== '' && Number.isFinite(na) && Number.isFinite(nb)) {
+        return (na - nb) * dir;
+      }
+      const sa = String(a);
+      const sb = String(b);
+      if (sa < sb) return -1 * dir;
+      if (sa > sb) return 1 * dir;
+      return 0;
+    });
+  }
+  listReverse(name) {
+    const arr = this._getList(name);
+    if (arr && arr.length > 1) arr.reverse();
+  }
+  listShuffle(name) {
+    const arr = this._getList(name);
+    if (!arr || arr.length < 2) return;
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+  }
+  listUnique(name) {
+    const arr = this._getList(name);
+    if (!arr || arr.length < 2) return;
+    const seen = new Set();
+    let write = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const v = arr[i];
+      if (!seen.has(v)) {
+        seen.add(v);
+        arr[write++] = v;
+      }
+    }
+    arr.length = write;
+  }
+  listSlice(name, start1Based, end1Based) {
+    const arr = this._getList(name);
+    if (!arr || arr.length === 0) return '[]';
+    const s = Math.max(0, Math.floor(start1Based) - 1);
+    const e = Math.min(arr.length, Math.floor(end1Based));
+    if (e <= s) return '[]';
+    return JSON.stringify(arr.slice(s, e));
+  }
+  listJoin(name, sep) {
+    const arr = this._getList(name);
+    return arr ? arr.join(sep) : '';
+  }
+  listStats(name, op) {
+    const arr = this._getList(name);
+    if (!arr || arr.length === 0) return 0;
+    const len = arr.length;
+    if (op === 'min') {
+      let m = Infinity;
+      for (let i = 0; i < len; i++) {
+        const v = Number(arr[i]) || 0;
+        if (v < m) m = v;
+      }
+      return m;
+    }
+    if (op === 'max') {
+      let m = -Infinity;
+      for (let i = 0; i < len; i++) {
+        const v = Number(arr[i]) || 0;
+        if (v > m) m = v;
+      }
+      return m;
+    }
+    let sum = 0;
+    for (let i = 0; i < len; i++) {
+      sum += Number(arr[i]) || 0;
+    }
+    return op === 'avg' ? sum / len : sum;
+  }
+}
+module.exports = SurgeDataStore;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge/hash-core.js":
+/*!*******************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge/hash-core.js ***!
+  \*******************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+/* WEBPACK VAR INJECTION */(function(Buffer) {// Precomputed SHA-256 round constants
+const SHA256_K = new Uint32Array([0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+const SHA256_W = new Uint32Array(64);
+const SHA256_H = new Uint32Array(8);
+const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const sha256Hex = str => {
+  let bytes;
+  if (TEXT_ENCODER) {
+    bytes = TEXT_ENCODER.encode(str);
+  } else {
+    bytes = Buffer.from(str, 'utf8');
+  }
+  const len = bytes.length;
+  const bitLenHi = Math.floor(len * 8 / 0x100000000);
+  const bitLenLo = len * 8 >>> 0;
+  const paddedLen = (len + 8 >> 6) + 1 << 6;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  padded[paddedLen - 8] = bitLenHi >>> 24 & 0xff;
+  padded[paddedLen - 7] = bitLenHi >>> 16 & 0xff;
+  padded[paddedLen - 6] = bitLenHi >>> 8 & 0xff;
+  padded[paddedLen - 5] = bitLenHi & 0xff;
+  padded[paddedLen - 4] = bitLenLo >>> 24 & 0xff;
+  padded[paddedLen - 3] = bitLenLo >>> 16 & 0xff;
+  padded[paddedLen - 2] = bitLenLo >>> 8 & 0xff;
+  padded[paddedLen - 1] = bitLenLo & 0xff;
+  SHA256_H[0] = 0x6a09e667;
+  SHA256_H[1] = 0xbb67ae85;
+  SHA256_H[2] = 0x3c6ef372;
+  SHA256_H[3] = 0xa54ff53a;
+  SHA256_H[4] = 0x510e527f;
+  SHA256_H[5] = 0x9b05688c;
+  SHA256_H[6] = 0x1f83d9ab;
+  SHA256_H[7] = 0x5be0cd19;
+  const W = SHA256_W;
+  const K = SHA256_K;
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      const j = offset + (i << 2);
+      W[i] = (padded[j] << 24 | padded[j + 1] << 16 | padded[j + 2] << 8 | padded[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const w15 = W[i - 15];
+      const w2 = W[i - 2];
+      const s0 = (w15 >>> 7 | w15 << 25) ^ (w15 >>> 18 | w15 << 14) ^ w15 >>> 3;
+      const s1 = (w2 >>> 17 | w2 << 15) ^ (w2 >>> 19 | w2 << 13) ^ w2 >>> 10;
+      W[i] = W[i - 16] + s0 + W[i - 7] + s1 >>> 0;
+    }
+    let a = SHA256_H[0];
+    let b = SHA256_H[1];
+    let c = SHA256_H[2];
+    let d = SHA256_H[3];
+    let e = SHA256_H[4];
+    let f = SHA256_H[5];
+    let g = SHA256_H[6];
+    let h = SHA256_H[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7);
+      const ch = e & f ^ ~e & g;
+      const temp1 = h + S1 + ch + K[i] + W[i] >>> 0;
+      const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10);
+      const maj = a & b ^ a & c ^ b & c;
+      const temp2 = S0 + maj >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2 >>> 0;
+    }
+    SHA256_H[0] = SHA256_H[0] + a >>> 0;
+    SHA256_H[1] = SHA256_H[1] + b >>> 0;
+    SHA256_H[2] = SHA256_H[2] + c >>> 0;
+    SHA256_H[3] = SHA256_H[3] + d >>> 0;
+    SHA256_H[4] = SHA256_H[4] + e >>> 0;
+    SHA256_H[5] = SHA256_H[5] + f >>> 0;
+    SHA256_H[6] = SHA256_H[6] + g >>> 0;
+    SHA256_H[7] = SHA256_H[7] + h >>> 0;
+  }
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += SHA256_H[i].toString(16).padStart(8, '0');
+  }
+  return out;
+};
+
+// Monero/RandomX-style CPU memory-hard hash (64 KiB L1/L2 scratchpad, 4096 random-walk steps, zero per-call GC)
+const RX_PAD = new Uint32Array(16384);
+const RX_S = new Uint32Array(8);
+const rxRotr = (x, n) => (x >>> n | x << 32 - n) >>> 0;
+const rxHashHex = str => {
+  const bytes = TEXT_ENCODER ? TEXT_ENCODER.encode(str) : Buffer.from(str, 'utf8');
+  const len = bytes.length;
+  RX_S[0] = 0x6a09e667;
+  RX_S[1] = 0xbb67ae85;
+  RX_S[2] = 0x3c6ef372;
+  RX_S[3] = 0xa54ff53a;
+  RX_S[4] = 0x510e527f;
+  RX_S[5] = 0x9b05688c;
+  RX_S[6] = 0x1f83d9ab;
+  RX_S[7] = 0x5be0cd19;
+  for (let i = 0; i < len; i++) {
+    const lane = i & 7;
+    const b = bytes[i];
+    RX_S[lane] = Math.imul(RX_S[lane] ^ b + (i * 0x9e3779b1 >>> 0), 0x85ebca77) + rxRotr(RX_S[lane + 1 & 7], 11) >>> 0;
+  }
+  RX_S[0] = (RX_S[0] ^ len) >>> 0;
+  RX_S[4] = RX_S[4] + Math.imul(len | 1, 0xc2b2ae3d) >>> 0;
+  let s0 = RX_S[0];
+  let s1 = RX_S[1];
+  let s2 = RX_S[2];
+  let s3 = RX_S[3];
+  let s4 = RX_S[4];
+  let s5 = RX_S[5];
+  let s6 = RX_S[6];
+  let s7 = RX_S[7];
+  const pad = RX_PAD;
+  for (let i = 0; i < 16384; i += 8) {
+    s0 = Math.imul(s0 ^ s7 + i, 0x9e3779b1) + rxRotr(s1, 13) >>> 0;
+    s1 = (s1 + s0 ^ rxRotr(s2, 7)) >>> 0;
+    s2 = (Math.imul(s2 + s1, 0x85ebca77) ^ s3) >>> 0;
+    s3 = rxRotr(s3 ^ s2, 17) + s4 >>> 0;
+    s4 = Math.imul(s4 ^ s3, 0xc2b2ae3d) + s5 >>> 0;
+    s5 = (s5 + s4 ^ rxRotr(s6, 5)) >>> 0;
+    s6 = (Math.imul(s6 + s5, 0x27d4eb2f) ^ s7) >>> 0;
+    s7 = rxRotr(s7 ^ s6, 19) + s0 >>> 0;
+    pad[i] = s0;
+    pad[i + 1] = s1;
+    pad[i + 2] = s2;
+    pad[i + 3] = s3;
+    pad[i + 4] = s4;
+    pad[i + 5] = s5;
+    pad[i + 6] = s6;
+    pad[i + 7] = s7;
+  }
+  for (let step = 0; step < 4096; step++) {
+    const idx = (s0 ^ s4) & 0x3FFF;
+    const idx2 = idx ^ 1;
+    const m = pad[idx];
+    const m2 = pad[idx2];
+    const op = m & 3;
+    if (op === 0) {
+      s0 = Math.imul(s0 ^ m, 0x9e3779b1) + rxRotr(s1, 13) >>> 0;
+      s4 = (s4 ^ s0 ^ m2) >>> 0;
+    } else if (op === 1) {
+      s1 = (Math.imul(s1 + m, 0x85ebca77) ^ rxRotr(s2, 7)) >>> 0;
+      s5 = s5 + s1 + m2 >>> 0;
+    } else if (op === 2) {
+      s2 = rxRotr(s2 ^ m, 11) + Math.imul(s3, 0xc2b2ae3d) >>> 0;
+      s6 = (s6 ^ s2 + m2) >>> 0;
+    } else {
+      s3 = (Math.imul(s3 ^ m2, 0x27d4eb2f) ^ s0 >>> 5) >>> 0;
+      s7 = s7 + (s3 ^ m) >>> 0;
+    }
+    pad[idx] = (s0 ^ s4 ^ m2) >>> 0;
+    pad[idx2] = s1 + s5 + m >>> 0;
+    const tmp = s0;
+    s0 = (s1 ^ s6) >>> 0;
+    s1 = s2 + s7 >>> 0;
+    s2 = s3;
+    s3 = tmp;
+  }
+  for (let i = 0; i < 16384; i += 8) {
+    s0 = Math.imul(s0 ^ pad[i], 0x9e3779b1) + rxRotr(s7, 9) >>> 0;
+    s1 = (s1 + pad[i + 1] ^ rxRotr(s0, 13)) >>> 0;
+    s2 = Math.imul(s2 ^ pad[i + 2], 0x85ebca77) + s1 >>> 0;
+    s3 = (s3 + pad[i + 3] ^ rxRotr(s2, 7)) >>> 0;
+    s4 = Math.imul(s4 ^ pad[i + 4], 0xc2b2ae3d) + s3 >>> 0;
+    s5 = (s5 + pad[i + 5] ^ rxRotr(s4, 17)) >>> 0;
+    s6 = Math.imul(s6 ^ pad[i + 6], 0x27d4eb2f) + s5 >>> 0;
+    s7 = (s7 + pad[i + 7] ^ rxRotr(s6, 11)) >>> 0;
+  }
+  RX_S[0] = s0;
+  RX_S[1] = s1;
+  RX_S[2] = s2;
+  RX_S[3] = s3;
+  RX_S[4] = s4;
+  RX_S[5] = s5;
+  RX_S[6] = s6;
+  RX_S[7] = s7;
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += RX_S[i].toString(16).padStart(8, '0');
+  }
+  return out;
+};
+module.exports = {
+  sha256Hex,
+  rxHashHex
+};
+/* WEBPACK VAR INJECTION */}.call(this, __webpack_require__(/*! ./../../../../buffer/index.js */ "./node_modules/buffer/index.js").Buffer))
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge/index.js":
+/*!***************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge/index.js ***!
+  \***************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+const BlockType = __webpack_require__(/*! ../../extension-support/block-type */ "./node_modules/scratch-vm/src/extension-support/block-type.js");
+const ArgumentType = __webpack_require__(/*! ../../extension-support/argument-type */ "./node_modules/scratch-vm/src/extension-support/argument-type.js");
+const Cast = __webpack_require__(/*! ../../util/cast */ "./node_modules/scratch-vm/src/util/cast.js");
+const _require = __webpack_require__(/*! ./hash-core */ "./node_modules/scratch-vm/src/extensions/surge/hash-core.js"),
+  sha256Hex = _require.sha256Hex,
+  rxHashHex = _require.rxHashHex;
+const webgpuSha256 = __webpack_require__(/*! ./webgpu-sha256 */ "./node_modules/scratch-vm/src/extensions/surge/webgpu-sha256.js");
+const workerPool = __webpack_require__(/*! ./worker-pool */ "./node_modules/scratch-vm/src/extensions/surge/worker-pool.js");
+const iconURI = "data:image/svg+xml;base64,".concat(btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0066ff"/><path fill="#fff" d="M18.5 4L8 18h7l-1.5 10L24 14h-7l1.5-10z"/></svg>'));
+
+/**
+ * Surge General extension: high-speed math utilities and multi-threaded parallel blocks.
+ */
+class SurgeGeneralBlocks {
+  constructor(runtime) {
+    this.runtime = runtime;
+    this._sha256 = sha256Hex;
+  }
+  getInfo() {
+    return {
+      id: 'surge',
+      name: 'Surge General',
+      color1: '#0066ff',
+      color2: '#0052cc',
+      color3: '#003d99',
+      menuIconURI: iconURI,
+      blockIconURI: iconURI,
+      blocks: [{
         opcode: 'clamp',
         text: 'clamp [X] between [MIN] and [MAX]',
         blockType: BlockType.REPORTER,
@@ -195909,82 +197681,115 @@ class SurgeBlocks {
             defaultValue: '0'
           }
         }
-      }, {
-        opcode: 'sha256',
-        text: 'sha256 [TEXT]',
-        blockType: BlockType.REPORTER,
-        arguments: {
-          TEXT: {
-            type: ArgumentType.STRING,
-            defaultValue: 'hello'
-          }
-        }
-      }, {
-        opcode: 'rxHash',
-        text: 'rxhash [TEXT]',
-        blockType: BlockType.REPORTER,
-        arguments: {
-          TEXT: {
-            type: ArgumentType.STRING,
-            defaultValue: 'hello'
-          }
-        }
       }, '---', {
-        opcode: 'webgpuSupported',
-        text: 'webgpu supported?',
-        blockType: BlockType.BOOLEAN
+        opcode: 'cpuThreads',
+        text: 'cpu threads',
+        blockType: BlockType.REPORTER
       }, {
-        opcode: 'sha256Gpu',
-        text: 'sha256 gpu [TEXT]',
+        opcode: 'parallelReduce',
+        text: 'parallel [OP] from [START] to [END] expr [EXPR]',
         blockType: BlockType.REPORTER,
         arguments: {
-          TEXT: {
+          OP: {
             type: ArgumentType.STRING,
-            defaultValue: 'hello'
-          }
-        }
-      }, {
-        opcode: 'sha256Mine',
-        text: 'mine sha256 [PREFIX] zeros [ZEROS]',
-        blockType: BlockType.REPORTER,
-        arguments: {
-          PREFIX: {
-            type: ArgumentType.STRING,
-            defaultValue: 'surge'
+            menu: 'reduceOp',
+            defaultValue: 'sum'
           },
-          ZEROS: {
+          START: {
             type: ArgumentType.NUMBER,
-            defaultValue: '3'
+            defaultValue: '1'
+          },
+          END: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '100000'
+          },
+          EXPR: {
+            type: ArgumentType.STRING,
+            defaultValue: 'i * i'
           }
         }
-      }]
+      }, {
+        opcode: 'parallelFillList',
+        text: 'parallel fill list [LIST] from [START] to [END] expr [EXPR]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          LIST: {
+            type: ArgumentType.STRING,
+            defaultValue: 'results'
+          },
+          START: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '1'
+          },
+          END: {
+            type: ArgumentType.NUMBER,
+            defaultValue: '10000'
+          },
+          EXPR: {
+            type: ArgumentType.STRING,
+            defaultValue: 'sin(i * 0.01)'
+          }
+        }
+      }, {
+        opcode: 'parallelMapList',
+        text: 'parallel map list [LIST] expr [EXPR]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          LIST: {
+            type: ArgumentType.STRING,
+            defaultValue: 'results'
+          },
+          EXPR: {
+            type: ArgumentType.STRING,
+            defaultValue: 'x * 2 + 1'
+          }
+        }
+      }, {
+        opcode: 'parallelReduceList',
+        text: 'parallel [OP] of list [LIST]',
+        blockType: BlockType.REPORTER,
+        arguments: {
+          OP: {
+            type: ArgumentType.STRING,
+            menu: 'listReduceOp',
+            defaultValue: 'sum'
+          },
+          LIST: {
+            type: ArgumentType.STRING,
+            defaultValue: 'results'
+          }
+        }
+      }, {
+        opcode: 'parallelSortList',
+        text: 'parallel sort list [LIST] order [ORDER]',
+        blockType: BlockType.COMMAND,
+        arguments: {
+          LIST: {
+            type: ArgumentType.STRING,
+            defaultValue: 'results'
+          },
+          ORDER: {
+            type: ArgumentType.STRING,
+            menu: 'sortOrder',
+            defaultValue: 'ascending'
+          }
+        }
+      }],
+      menus: {
+        reduceOp: {
+          acceptReporters: true,
+          items: ['sum', 'count', 'min', 'max', 'product', 'xor']
+        },
+        listReduceOp: {
+          acceptReporters: true,
+          items: ['sum', 'avg', 'min', 'max', 'product', 'xor']
+        },
+        sortOrder: {
+          acceptReporters: true,
+          items: ['ascending', 'descending']
+        }
+      }
     };
-  }
-  bitAnd(args) {
-    return ((Cast.toNumber(args.A) | 0) & (Cast.toNumber(args.B) | 0)) >>> 0;
-  }
-  bitOr(args) {
-    return (Cast.toNumber(args.A) | 0 | (Cast.toNumber(args.B) | 0)) >>> 0;
-  }
-  bitXor(args) {
-    return ((Cast.toNumber(args.A) | 0) ^ (Cast.toNumber(args.B) | 0)) >>> 0;
-  }
-  bitNot(args) {
-    return ~(Cast.toNumber(args.A) | 0) >>> 0;
-  }
-  bitLsh(args) {
-    return (Cast.toNumber(args.A) | 0) << ((Cast.toNumber(args.B) | 0) & 31) >>> 0;
-  }
-  bitRsh(args) {
-    return (Cast.toNumber(args.A) | 0) >>> ((Cast.toNumber(args.B) | 0) & 31);
-  }
-  bitSar(args) {
-    return (Cast.toNumber(args.A) | 0) >> ((Cast.toNumber(args.B) | 0) & 31);
-  }
-  rotr(args) {
-    const a = Cast.toNumber(args.A) | 0;
-    const b = (Cast.toNumber(args.B) | 0) & 31;
-    return (a >>> b | a << 32 - b) >>> 0;
   }
   clamp(args) {
     const x = Cast.toNumber(args.X);
@@ -196007,27 +197812,334 @@ class SurgeBlocks {
     const b = (Cast.toNumber(args.B) | 0) & 255;
     return r << 16 | g << 8 | b;
   }
-  sha256(args) {
-    return sha256Hex(Cast.toString(args.TEXT));
+  cpuThreads() {
+    return workerPool.getThreadCount();
   }
-  rxHash(args) {
-    return rxHashHex(Cast.toString(args.TEXT));
+  _getList(listName, util, createIfMissing) {
+    const target = util && util.target;
+    if (!target) return null;
+    if (createIfMissing) {
+      return target.lookupOrCreateList(null, listName);
+    }
+    const existing = target.lookupVariableByNameAndType(listName, 'list');
+    if (existing) return existing;
+    const stage = this.runtime && this.runtime.getTargetForStage();
+    return stage ? stage.lookupVariableByNameAndType(listName, 'list') : null;
   }
-  webgpuSupported() {
-    return webgpuSha256.ensureReady();
+  parallelReduce(args) {
+    return workerPool.rangeReduce(Cast.toString(args.OP), Cast.toNumber(args.START), Cast.toNumber(args.END), Cast.toString(args.EXPR));
   }
-  sha256Gpu(args) {
-    return webgpuSha256.sha256Hex(Cast.toString(args.TEXT), sha256Hex);
+  async parallelFillList(args, util) {
+    const listName = Cast.toString(args.LIST);
+    const arr = await workerPool.rangeMap(Cast.toNumber(args.START), Cast.toNumber(args.END), Cast.toString(args.EXPR));
+    const list = this._getList(listName, util, true);
+    if (list) {
+      list.value = Array.from(arr);
+      list._monitorUpToDate = false;
+    }
+    return arr.length;
   }
-  sha256Mine(args) {
-    return webgpuSha256.mine(Cast.toString(args.PREFIX), Cast.toNumber(args.ZEROS), sha256Hex);
+  async parallelMapList(args, util) {
+    const listName = Cast.toString(args.LIST);
+    const list = this._getList(listName, util, false);
+    if (!list || !list.value || list.value.length === 0) return 0;
+    const arr = await workerPool.listMap(list.value, Cast.toString(args.EXPR));
+    list.value = Array.from(arr);
+    list._monitorUpToDate = false;
+    return arr.length;
+  }
+  parallelReduceList(args, util) {
+    const listName = Cast.toString(args.LIST);
+    const list = this._getList(listName, util, false);
+    if (!list || !list.value || list.value.length === 0) return 0;
+    return workerPool.listReduce(Cast.toString(args.OP), list.value);
+  }
+  async parallelSortList(args, util) {
+    const listName = Cast.toString(args.LIST);
+    const list = this._getList(listName, util, false);
+    if (!list || !list.value || list.value.length === 0) return 0;
+    const desc = Cast.toString(args.ORDER) === 'descending';
+    const arr = await workerPool.listSort(list.value, desc);
+    list.value = Array.from(arr);
+    list._monitorUpToDate = false;
+    return arr.length;
   }
 }
-SurgeBlocks.sha256Hex = sha256Hex;
-SurgeBlocks.rxHashHex = rxHashHex;
-SurgeBlocks.webgpuSha256 = webgpuSha256;
-module.exports = SurgeBlocks;
-/* WEBPACK VAR INJECTION */}.call(this, __webpack_require__(/*! ./../../../../buffer/index.js */ "./node_modules/buffer/index.js").Buffer))
+SurgeGeneralBlocks.sha256Hex = sha256Hex;
+SurgeGeneralBlocks.rxHashHex = rxHashHex;
+SurgeGeneralBlocks.webgpuSha256 = webgpuSha256;
+SurgeGeneralBlocks.workerPool = workerPool;
+module.exports = SurgeGeneralBlocks;
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge/nn.js":
+/*!************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge/nn.js ***!
+  \************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports) {
+
+/**
+ * Fast typed-array Multi-Layer Perceptron (MLP) engine for TurboTurboWarp Surge.
+ * Uses pre-allocated Float64Array buffers for zero-GC forward/backward passes.
+ */
+
+const parseVector = input => {
+  if (Array.isArray(input)) {
+    const out = new Float64Array(input.length);
+    for (let i = 0; i < input.length; i++) out[i] = Number(input[i]) || 0;
+    return out;
+  }
+  const str = String(input || '').trim();
+  if (!str) return new Float64Array(0);
+  if (str[0] === '[') {
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        const out = new Float64Array(parsed.length);
+        for (let i = 0; i < parsed.length; i++) out[i] = Number(parsed[i]) || 0;
+        return out;
+      }
+    } catch (e) {
+      // Fall through to delimiter parsing
+    }
+  }
+  const parts = str.split(/[\s,]+/);
+  const out = new Float64Array(parts.length);
+  for (let i = 0; i < parts.length; i++) {
+    out[i] = Number(parts[i]) || 0;
+  }
+  return out;
+};
+const parseLayers = spec => {
+  const parts = String(spec || '').split(/[\s,xX]+/).filter(Boolean);
+  const layers = [];
+  for (let i = 0; i < parts.length; i++) {
+    const n = Math.floor(Number(parts[i]));
+    if (n > 0) layers.push(n);
+  }
+  return layers.length >= 2 ? layers : [2, 4, 1];
+};
+const parseDataset = dataStr => {
+  const str = String(dataStr || '').trim();
+  if (!str) return [];
+  if (str[0] === '[') {
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        const samples = [];
+        for (let i = 0; i < parsed.length; i++) {
+          const item = parsed[i];
+          if (Array.isArray(item) && item.length >= 2) {
+            samples.push({
+              input: parseVector(item[0]),
+              target: parseVector(item[1])
+            });
+          }
+        }
+        return samples;
+      }
+    } catch (e) {
+      // Fall through
+    }
+  }
+  const pairs = str.split(';');
+  const samples = [];
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i].trim();
+    if (!pair) continue;
+    const colonIdx = pair.indexOf(':');
+    if (colonIdx === -1) continue;
+    const inp = parseVector(pair.slice(0, colonIdx));
+    const tgt = parseVector(pair.slice(colonIdx + 1));
+    samples.push({
+      input: inp,
+      target: tgt
+    });
+  }
+  return samples;
+};
+const activate = (x, act) => {
+  switch (act) {
+    case 'sigmoid':
+      return 1 / (1 + Math.exp(-Math.max(-60, Math.min(60, x))));
+    case 'relu':
+      return x > 0 ? x : 0.01 * x;
+    // Leaky ReLU avoids dead neurons
+    case 'linear':
+      return x;
+    case 'tanh':
+    default:
+      return Math.tanh(x);
+  }
+};
+const activateDerivFromOut = (y, act) => {
+  switch (act) {
+    case 'sigmoid':
+      return y * (1 - y);
+    case 'relu':
+      return y > 0 ? 1 : 0.01;
+    case 'linear':
+      return 1;
+    case 'tanh':
+    default:
+      return 1 - y * y;
+  }
+};
+class NeuralNetwork {
+  constructor(layers) {
+    let activation = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 'tanh';
+    this.layers = layers.slice();
+    this.activation = activation;
+    this.outputActivation = activation === 'linear' ? 'linear' : activation === 'tanh' ? 'sigmoid' : activation;
+    this.lastLoss = 0;
+    const numLayers = this.layers.length;
+    this.weights = [];
+    this.biases = [];
+    this.acts = [new Float64Array(this.layers[0])];
+    this.deltas = [null];
+    for (let l = 1; l < numLayers; l++) {
+      const prevSize = this.layers[l - 1];
+      const currSize = this.layers[l];
+      const w = new Float64Array(prevSize * currSize);
+      const b = new Float64Array(currSize);
+      const scale = Math.sqrt(2 / (prevSize + currSize));
+      for (let i = 0; i < w.length; i++) {
+        w[i] = (Math.random() * 2 - 1) * scale;
+      }
+      this.weights.push(w);
+      this.biases.push(b);
+      this.acts.push(new Float64Array(currSize));
+      this.deltas.push(new Float64Array(currSize));
+    }
+  }
+  forward(inputVec) {
+    const inAct = this.acts[0];
+    const inLen = Math.min(inAct.length, inputVec.length);
+    inAct.fill(0);
+    for (let i = 0; i < inLen; i++) inAct[i] = inputVec[i];
+    const numWeightLayers = this.weights.length;
+    for (let l = 0; l < numWeightLayers; l++) {
+      const prev = this.acts[l];
+      const curr = this.acts[l + 1];
+      const w = this.weights[l];
+      const b = this.biases[l];
+      const prevLen = prev.length;
+      const currLen = curr.length;
+      const actType = l === numWeightLayers - 1 ? this.outputActivation : this.activation;
+      for (let j = 0; j < currLen; j++) {
+        let sum = b[j];
+        const rowOffset = j * prevLen;
+        for (let i = 0; i < prevLen; i++) {
+          sum += w[rowOffset + i] * prev[i];
+        }
+        curr[j] = activate(sum, actType);
+      }
+    }
+    return this.acts[this.acts.length - 1];
+  }
+  trainStep(inputVec, targetVec, lr) {
+    const out = this.forward(inputVec);
+    const numWeightLayers = this.weights.length;
+    const outDelta = this.deltas[numWeightLayers];
+    const outLen = out.length;
+    const outActType = this.outputActivation;
+    let mse = 0;
+    for (let j = 0; j < outLen; j++) {
+      const tgt = j < targetVec.length ? targetVec[j] : 0;
+      const err = tgt - out[j];
+      mse += err * err;
+      outDelta[j] = err * activateDerivFromOut(out[j], outActType);
+    }
+    mse /= outLen || 1;
+    this.lastLoss = mse;
+
+    // Backpropagate deltas
+    for (let l = numWeightLayers - 1; l >= 1; l--) {
+      const currDelta = this.deltas[l];
+      const nextDelta = this.deltas[l + 1];
+      const w = this.weights[l];
+      const act = this.acts[l];
+      const currLen = currDelta.length;
+      const nextLen = nextDelta.length;
+      for (let i = 0; i < currLen; i++) {
+        let grad = 0;
+        for (let j = 0; j < nextLen; j++) {
+          grad += w[j * currLen + i] * nextDelta[j];
+        }
+        currDelta[i] = grad * activateDerivFromOut(act[i], this.activation);
+      }
+    }
+
+    // Update weights and biases
+    for (let l = 0; l < numWeightLayers; l++) {
+      const prev = this.acts[l];
+      const delta = this.deltas[l + 1];
+      const w = this.weights[l];
+      const b = this.biases[l];
+      const prevLen = prev.length;
+      const currLen = delta.length;
+      for (let j = 0; j < currLen; j++) {
+        const d = lr * delta[j];
+        b[j] += d;
+        const rowOffset = j * prevLen;
+        for (let i = 0; i < prevLen; i++) {
+          w[rowOffset + i] += d * prev[i];
+        }
+      }
+    }
+    return mse;
+  }
+  trainBatch(samples, epochs, lr) {
+    if (!samples || samples.length === 0) return 0;
+    const count = samples.length;
+    const ep = Math.max(1, Math.floor(epochs));
+    let lastAvg = 0;
+    for (let e = 0; e < ep; e++) {
+      let total = 0;
+      for (let s = 0; s < count; s++) {
+        const sample = samples[s];
+        total += this.trainStep(sample.input, sample.target, lr);
+      }
+      lastAvg = total / count;
+    }
+    this.lastLoss = lastAvg;
+    return lastAvg;
+  }
+  toJSON() {
+    return JSON.stringify({
+      layers: this.layers,
+      activation: this.activation,
+      outputActivation: this.outputActivation,
+      weights: this.weights.map(w => Array.from(w)),
+      biases: this.biases.map(b => Array.from(b))
+    });
+  }
+  static fromJSON(jsonStr) {
+    const data = JSON.parse(String(jsonStr));
+    if (!data || !Array.isArray(data.layers) || !Array.isArray(data.weights) || !Array.isArray(data.biases)) {
+      throw new Error('Invalid neural network JSON');
+    }
+    const net = new NeuralNetwork(data.layers, data.activation || 'tanh');
+    if (data.outputActivation) net.outputActivation = data.outputActivation;
+    for (let l = 0; l < net.weights.length; l++) {
+      if (Array.isArray(data.weights[l])) {
+        net.weights[l].set(data.weights[l].slice(0, net.weights[l].length));
+      }
+      if (Array.isArray(data.biases[l])) {
+        net.biases[l].set(data.biases[l].slice(0, net.biases[l].length));
+      }
+    }
+    return net;
+  }
+}
+module.exports = {
+  NeuralNetwork,
+  parseVector,
+  parseLayers,
+  parseDataset
+};
 
 /***/ }),
 
@@ -196038,16 +198150,36 @@ module.exports = SurgeBlocks;
 /*! no static exports found */
 /***/ (function(module, exports, __webpack_require__) {
 
-/* WEBPACK VAR INJECTION */(function(Buffer) {const WGSL_SHA256_CORE = /* wgsl */"\nconst K: array<u32, 64> = array<u32, 64>(\n    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,\n    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,\n    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,\n    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,\n    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,\n    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,\n    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,\n    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u\n);\n\nfn rotr(x: u32, n: u32) -> u32 {\n    return (x >> n) | (x << (32u - n));\n}\n\nfn sha256_compress(state: ptr<function, array<u32, 8>>, w_in: array<u32, 16>) {\n    var w: array<u32, 64>;\n    for (var i: u32 = 0u; i < 16u; i = i + 1u) {\n        w[i] = w_in[i];\n    }\n    for (var i: u32 = 16u; i < 64u; i = i + 1u) {\n        let w15 = w[i - 15u];\n        let w2 = w[i - 2u];\n        let s0 = rotr(w15, 7u) ^ rotr(w15, 18u) ^ (w15 >> 3u);\n        let s1 = rotr(w2, 17u) ^ rotr(w2, 19u) ^ (w2 >> 10u);\n        w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;\n    }\n\n    var a = (*state)[0];\n    var b = (*state)[1];\n    var c = (*state)[2];\n    var d = (*state)[3];\n    var e = (*state)[4];\n    var f = (*state)[5];\n    var g = (*state)[6];\n    var h = (*state)[7];\n\n    for (var i: u32 = 0u; i < 64u; i = i + 1u) {\n        let S1 = rotr(e, 6u) ^ rotr(e, 11u) ^ rotr(e, 25u);\n        let ch = (e & f) ^ ((~e) & g);\n        let temp1 = h + S1 + ch + K[i] + w[i];\n        let S0 = rotr(a, 2u) ^ rotr(a, 13u) ^ rotr(a, 22u);\n        let maj = (a & b) ^ (a & c) ^ (b & c);\n        let temp2 = S0 + maj;\n\n        h = g;\n        g = f;\n        f = e;\n        e = d + temp1;\n        d = c;\n        c = b;\n        b = a;\n        a = temp1 + temp2;\n    }\n\n    (*state)[0] = (*state)[0] + a;\n    (*state)[1] = (*state)[1] + b;\n    (*state)[2] = (*state)[2] + c;\n    (*state)[3] = (*state)[3] + d;\n    (*state)[4] = (*state)[4] + e;\n    (*state)[5] = (*state)[5] + f;\n    (*state)[6] = (*state)[6] + g;\n    (*state)[7] = (*state)[7] + h;\n}\n";
-const WGSL_SINGLE_HASH = /* wgsl */"\n".concat(WGSL_SHA256_CORE, "\n\nstruct SingleParams {\n    num_blocks: u32,\n};\n\n@group(0) @binding(0) var<uniform> params: SingleParams;\n@group(0) @binding(1) var<storage, read> padded_words: array<u32>;\n@group(0) @binding(2) var<storage, read_write> out_hash: array<u32, 8>;\n\n@compute @workgroup_size(1)\nfn main() {\n    var state = array<u32, 8>(\n        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,\n        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u\n    );\n    var block_words: array<u32, 16>;\n    for (var b: u32 = 0u; b < params.num_blocks; b = b + 1u) {\n        let base = b * 16u;\n        for (var i: u32 = 0u; i < 16u; i = i + 1u) {\n            block_words[i] = padded_words[base + i];\n        }\n        sha256_compress(&state, block_words);\n    }\n    for (var i: u32 = 0u; i < 8u; i = i + 1u) {\n        out_hash[i] = state[i];\n    }\n}\n");
-const WGSL_MINE_HASH = /* wgsl */"\n".concat(WGSL_SHA256_CORE, "\n\nstruct MineParams {\n    prefix_len: u32,\n    base_nonce: u32,\n    target_zeros: u32,\n    batch_size: u32,\n    prefix_bytes: array<vec4<u32>, 11>,\n};\n\n@group(0) @binding(0) var<uniform> params: MineParams;\n@group(0) @binding(1) var<storage, read_write> result: array<atomic<u32>, 1>;\n\nfn get_prefix_byte(idx: u32) -> u32 {\n    let v = params.prefix_bytes[idx >> 2u];\n    let lane = idx & 3u;\n    if (lane == 0u) { return v.x; }\n    if (lane == 1u) { return v.y; }\n    if (lane == 2u) { return v.z; }\n    return v.w;\n}\n\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let idx = gid.x;\n    if (idx >= params.batch_size) { return; }\n\n    let nonce = params.base_nonce + idx;\n\n    var digits: array<u32, 12>;\n    var dlen: u32 = 0u;\n    var tmp = nonce;\n    if (tmp == 0u) {\n        digits[0] = 48u;\n        dlen = 1u;\n    } else {\n        loop {\n            if (tmp == 0u) { break; }\n            digits[dlen] = 48u + (tmp % 10u);\n            tmp = tmp / 10u;\n            dlen = dlen + 1u;\n        }\n    }\n\n    let total_len = params.prefix_len + dlen;\n    var w: array<u32, 16>;\n    for (var i: u32 = 0u; i < 16u; i = i + 1u) {\n        w[i] = 0u;\n    }\n\n    for (var i: u32 = 0u; i < params.prefix_len; i = i + 1u) {\n        let b = get_prefix_byte(i);\n        let word_idx = i >> 2u;\n        let shift = (3u - (i & 3u)) * 8u;\n        w[word_idx] = w[word_idx] | (b << shift);\n    }\n\n    for (var i: u32 = 0u; i < dlen; i = i + 1u) {\n        let b = digits[dlen - 1u - i];\n        let pos = params.prefix_len + i;\n        let word_idx = pos >> 2u;\n        let shift = (3u - (pos & 3u)) * 8u;\n        w[word_idx] = w[word_idx] | (b << shift);\n    }\n\n    let pad_word = total_len >> 2u;\n    let pad_shift = (3u - (total_len & 3u)) * 8u;\n    w[pad_word] = w[pad_word] | (0x80u << pad_shift);\n    w[15] = total_len * 8u;\n\n    var state = array<u32, 8>(\n        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,\n        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u\n    );\n    sha256_compress(&state, w);\n\n    var zeros: u32 = 0u;\n    for (var wi: u32 = 0u; wi < 8u; wi = wi + 1u) {\n        let word = state[wi];\n        var done = false;\n        for (var ni: u32 = 0u; ni < 8u; ni = ni + 1u) {\n            let nib = (word >> ((7u - ni) * 4u)) & 0xfu;\n            if (nib == 0u) {\n                zeros = zeros + 1u;\n            } else {\n                done = true;\n                break;\n            }\n        }\n        if (done) { break; }\n    }\n\n    if (zeros >= params.target_zeros) {\n        atomicMin(&result[0], idx);\n    }\n}\n");
+/* WEBPACK VAR INJECTION */(function(Buffer) {const workerPool = __webpack_require__(/*! ./worker-pool */ "./node_modules/scratch-vm/src/extensions/surge/worker-pool.js");
+const K_SHA256 = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+function buildUnrolledSha256FirstWordFn() {
+  const lines = ['fn rotr(x: u32, n: u32) -> u32 {', '    return (x >> n) | (x << (32u - n));', '}', 'fn sha256_first_word(w_in: array<u32, 16>) -> u32 {'];
+  for (let i = 0; i < 16; i++) {
+    lines.push("    var w".concat(i, ": u32 = w_in[").concat(i, "];"));
+  }
+  lines.push('    var a: u32 = 0x6a09e667u;', '    var b: u32 = 0xbb67ae85u;', '    var c: u32 = 0x3c6ef372u;', '    var d: u32 = 0xa54ff53au;', '    var e: u32 = 0x510e527fu;', '    var f: u32 = 0x9b05688cu;', '    var g: u32 = 0x1f83d9abu;', '    var h: u32 = 0x5be0cd19u;');
+  for (let i = 0; i < 64; i++) {
+    const j = i & 15;
+    if (i >= 16) {
+      const i15 = i - 15 & 15;
+      const i7 = i - 7 & 15;
+      const i2 = i - 2 & 15;
+      lines.push("    { let s0 = rotr(w".concat(i15, ", 7u) ^ rotr(w").concat(i15, ", 18u) ^ (w").concat(i15, " >> 3u);") + " let s1 = rotr(w".concat(i2, ", 17u) ^ rotr(w").concat(i2, ", 19u) ^ (w").concat(i2, " >> 10u);") + " w".concat(j, " = w").concat(j, " + s0 + w").concat(i7, " + s1; }"));
+    }
+    const kHex = "0x".concat((K_SHA256[i] >>> 0).toString(16), "u");
+    lines.push("    { let S1 = rotr(e, 6u) ^ rotr(e, 11u) ^ rotr(e, 25u);" + " let ch = (e & f) ^ ((~e) & g);" + " let t1 = h + S1 + ch + ".concat(kHex, " + w").concat(j, ";") + " let S0 = rotr(a, 2u) ^ rotr(a, 13u) ^ rotr(a, 22u);" + " let maj = (a & b) ^ (a & c) ^ (b & c);" + " h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + S0 + maj; }");
+  }
+  lines.push('    return 0x6a09e667u + a;', '}');
+  return lines.join('\n');
+}
+const WGSL_MINE_HASH = /* wgsl */"\n".concat(buildUnrolledSha256FirstWordFn(), "\n\nstruct MineParams {\n    prefix_len: u32,\n    base_div10: u32,\n    target_mask: u32,\n    num_threads: u32,\n    prefix_words: array<vec4<u32>, 3>,\n};\n\n@group(0) @binding(0) var<uniform> params: MineParams;\n@group(0) @binding(1) var<storage, read_write> result: array<atomic<u32>, 1>;\n\n@compute @workgroup_size(256)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let tid = gid.x;\n    if (tid >= params.num_threads) { return; }\n\n    let nonce_div10 = params.base_div10 + tid;\n\n    var digits: array<u32, 10>;\n    var p_dlen: u32 = 0u;\n    var tmp = nonce_div10;\n    loop {\n        if (tmp == 0u) { break; }\n        let q = tmp / 10u;\n        digits[p_dlen] = 48u + (tmp - q * 10u);\n        tmp = q;\n        p_dlen = p_dlen + 1u;\n    }\n\n    var base_w: array<u32, 16>;\n    base_w[0] = params.prefix_words[0].x;\n    base_w[1] = params.prefix_words[0].y;\n    base_w[2] = params.prefix_words[0].z;\n    base_w[3] = params.prefix_words[0].w;\n    base_w[4] = params.prefix_words[1].x;\n    base_w[5] = params.prefix_words[1].y;\n    base_w[6] = params.prefix_words[1].z;\n    base_w[7] = params.prefix_words[1].w;\n    base_w[8] = params.prefix_words[2].x;\n    base_w[9] = params.prefix_words[2].y;\n    base_w[10] = params.prefix_words[2].z;\n    base_w[11] = params.prefix_words[2].w;\n    base_w[12] = 0u;\n    base_w[13] = 0u;\n    base_w[14] = 0u;\n\n    var pos = params.prefix_len;\n    for (var i: u32 = 0u; i < p_dlen; i = i + 1u) {\n        let b = digits[p_dlen - 1u - i];\n        let wi = pos >> 2u;\n        let sh = (3u - (pos & 3u)) * 8u;\n        base_w[wi] = base_w[wi] | (b << sh);\n        pos = pos + 1u;\n    }\n\n    let last_wi = pos >> 2u;\n    let last_sh = (3u - (pos & 3u)) * 8u;\n    let total_len = pos + 1u;\n    let pad_wi = total_len >> 2u;\n    let pad_sh = (3u - (total_len & 3u)) * 8u;\n    base_w[pad_wi] = base_w[pad_wi] | (0x80u << pad_sh);\n    base_w[15] = total_len * 8u;\n\n    let orig_last_word = base_w[last_wi];\n    for (var d: u32 = 0u; d < 10u; d = d + 1u) {\n        base_w[last_wi] = orig_last_word | ((48u + d) << last_sh);\n        let h0 = sha256_first_word(base_w);\n        if ((h0 & params.target_mask) == 0u) {\n            atomicMin(&result[0], tid * 10u + d);\n            break;\n        }\n    }\n}\n");
 class WebGPUSha256 {
   constructor() {
     this._device = null;
     this._initPromise = null;
     this._supported = null;
-    this._singlePipeline = null;
     this._minePipeline = null;
+    this._minePool = null;
   }
   hasApi() {
     return typeof navigator !== 'undefined' && !!navigator.gpu;
@@ -196073,19 +198205,10 @@ class WebGPUSha256 {
           device.lost.then(() => {
             this._device = null;
             this._initPromise = null;
-          });
-          const singleModule = device.createShaderModule({
-            code: WGSL_SINGLE_HASH
+            this._minePool = null;
           });
           const mineModule = device.createShaderModule({
             code: WGSL_MINE_HASH
-          });
-          this._singlePipeline = device.createComputePipeline({
-            layout: 'auto',
-            compute: {
-              module: singleModule,
-              entryPoint: 'main'
-            }
           });
           this._minePipeline = device.createComputePipeline({
             layout: 'auto',
@@ -196105,90 +198228,66 @@ class WebGPUSha256 {
     }
     return this._initPromise;
   }
-  async sha256Hex(str, cpuFallback) {
-    const ready = await this.ensureReady();
-    if (!ready) return cpuFallback(str);
-    const device = this._device;
-    const encoder = new TextEncoder();
-    const bytes = encoder.encode(str);
-    const len = bytes.length;
-    const paddedLen = (len + 8 >> 6) + 1 << 6;
-    const numBlocks = paddedLen >> 6;
-    const padded = new Uint8Array(paddedLen);
-    padded.set(bytes);
-    padded[len] = 0x80;
-    const bitLenHi = Math.floor(len * 8 / 0x100000000);
-    const bitLenLo = len * 8 >>> 0;
-    padded[paddedLen - 8] = bitLenHi >>> 24 & 0xff;
-    padded[paddedLen - 7] = bitLenHi >>> 16 & 0xff;
-    padded[paddedLen - 6] = bitLenHi >>> 8 & 0xff;
-    padded[paddedLen - 5] = bitLenHi & 0xff;
-    padded[paddedLen - 4] = bitLenLo >>> 24 & 0xff;
-    padded[paddedLen - 3] = bitLenLo >>> 16 & 0xff;
-    padded[paddedLen - 2] = bitLenLo >>> 8 & 0xff;
-    padded[paddedLen - 1] = bitLenLo & 0xff;
-    const words = new Uint32Array(paddedLen >> 2);
-    for (let i = 0; i < words.length; i++) {
-      const j = i << 2;
-      words[i] = (padded[j] << 24 | padded[j + 1] << 16 | padded[j + 2] << 8 | padded[j + 3]) >>> 0;
+  _getMinePool(device) {
+    if (this._minePool && this._minePool.device === device) {
+      return this._minePool;
     }
-    const paramBuf = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    const slots = [0, 1].map(() => {
+      const paramBuf = device.createBuffer({
+        size: 64,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+      });
+      const resultBuf = device.createBuffer({
+        size: 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+      });
+      const readBuf = device.createBuffer({
+        size: 4,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+      });
+      const bindGroup = device.createBindGroup({
+        layout: this._minePipeline.getBindGroupLayout(0),
+        entries: [{
+          binding: 0,
+          resource: {
+            buffer: paramBuf
+          }
+        }, {
+          binding: 1,
+          resource: {
+            buffer: resultBuf
+          }
+        }]
+      });
+      return {
+        paramBuf,
+        resultBuf,
+        readBuf,
+        bindGroup
+      };
     });
-    device.queue.writeBuffer(paramBuf, 0, new Uint32Array([numBlocks]));
-    const inputBuf = device.createBuffer({
-      size: words.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
-    device.queue.writeBuffer(inputBuf, 0, words);
-    const outBuf = device.createBuffer({
-      size: 32,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-    });
-    const readBuf = device.createBuffer({
-      size: 32,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-    });
-    const bindGroup = device.createBindGroup({
-      layout: this._singlePipeline.getBindGroupLayout(0),
-      entries: [{
-        binding: 0,
-        resource: {
-          buffer: paramBuf
-        }
-      }, {
-        binding: 1,
-        resource: {
-          buffer: inputBuf
-        }
-      }, {
-        binding: 2,
-        resource: {
-          buffer: outBuf
-        }
-      }]
-    });
-    const cmd = device.createCommandEncoder();
-    const pass = cmd.beginComputePass();
-    pass.setPipeline(this._singlePipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.dispatchWorkgroups(1);
-    pass.end();
-    cmd.copyBufferToBuffer(outBuf, 0, readBuf, 0, 32);
-    device.queue.submit([cmd.finish()]);
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const resultWords = new Uint32Array(readBuf.getMappedRange().slice(0));
-    readBuf.unmap();
-    paramBuf.destroy();
-    inputBuf.destroy();
-    outBuf.destroy();
-    readBuf.destroy();
-    let hex = '';
-    for (let i = 0; i < 8; i++) {
-      hex += resultWords[i].toString(16).padStart(8, '0');
+    this._minePool = {
+      device,
+      slots
+    };
+    return this._minePool;
+  }
+  sha256Hex(str, cpuFallback) {
+    if (str.length < 65536 && typeof cpuFallback === 'function') {
+      return cpuFallback(str);
     }
-    return hex;
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const bytes = new TextEncoder().encode(str);
+      return crypto.subtle.digest('SHA-256', bytes).then(buf => {
+        const view = new Uint8Array(buf);
+        let hex = '';
+        for (let i = 0; i < view.length; i++) {
+          hex += view[i].toString(16).padStart(2, '0');
+        }
+        return hex;
+      });
+    }
+    return cpuFallback(str);
   }
   async mine(prefix, targetZeros, cpuFallback) {
     const zeros = Math.max(0, Math.min(8, targetZeros | 0));
@@ -196197,6 +198296,8 @@ class WebGPUSha256 {
     const prefixBytes = encoder ? encoder.encode(prefix) : Buffer.from(prefix, 'utf8');
     const ready = prefixBytes.length <= 44 ? await this.ensureReady() : false;
     if (!ready) {
+      const res = await workerPool.mineParallel('sha256', prefix, zeros);
+      if (res !== '-1') return res;
       const targetPrefix = '0'.repeat(zeros);
       for (let nonce = 0; nonce < 10000000; nonce++) {
         if (cpuFallback(prefix + nonce).startsWith(targetPrefix)) {
@@ -196209,71 +198310,446 @@ class WebGPUSha256 {
       return '-1';
     }
     const device = this._device;
-    const BATCH_SIZE = 65536;
-    const MAX_NONCE = 0x7fffffff;
     const SENTINEL = 0xffffffff;
-    const paramData = new Uint32Array(4 + 44);
+    const MAX_NONCE = 0x7fffffff;
+    const targetMask = 0xffffffff << 32 - zeros * 4 >>> 0;
+    const paramData = new Uint32Array(16);
     paramData[0] = prefixBytes.length;
-    paramData[2] = zeros;
-    paramData[3] = BATCH_SIZE;
+    paramData[2] = targetMask;
     for (let i = 0; i < prefixBytes.length; i++) {
-      paramData[4 + i] = prefixBytes[i];
+      paramData[4 + (i >> 2)] |= prefixBytes[i] << (3 - (i & 3)) * 8 >>> 0;
     }
-    const paramBuf = device.createBuffer({
-      size: paramData.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-    });
-    const resultBuf = device.createBuffer({
-      size: 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-    });
-    const readBuf = device.createBuffer({
-      size: 4,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-    });
-    const bindGroup = device.createBindGroup({
-      layout: this._minePipeline.getBindGroupLayout(0),
-      entries: [{
-        binding: 0,
-        resource: {
-          buffer: paramBuf
-        }
-      }, {
-        binding: 1,
-        resource: {
-          buffer: resultBuf
-        }
-      }]
-    });
+    const pool = this._getMinePool(device);
     const sentinelArr = new Uint32Array([SENTINEL]);
-    let found = '-1';
-    for (let base = 0; base < MAX_NONCE; base += BATCH_SIZE) {
-      paramData[1] = base >>> 0;
-      device.queue.writeBuffer(paramBuf, 0, paramData);
-      device.queue.writeBuffer(resultBuf, 0, sentinelArr);
+
+    // Start with 256 workgroups (655,360 nonces) for quick low-difficulty hits,
+    // then ramp to 8,192 workgroups (20,971,520 nonces/dispatch) to saturate GPU.
+    const submitBatch = (slot, baseDiv10, workgroups) => {
+      const numThreads = workgroups * 256;
+      paramData[1] = baseDiv10 >>> 0;
+      paramData[3] = numThreads >>> 0;
+      device.queue.writeBuffer(slot.paramBuf, 0, paramData);
+      device.queue.writeBuffer(slot.resultBuf, 0, sentinelArr);
       const cmd = device.createCommandEncoder();
       const pass = cmd.beginComputePass();
       pass.setPipeline(this._minePipeline);
-      pass.setBindGroup(0, bindGroup);
-      pass.dispatchWorkgroups(BATCH_SIZE / 64);
+      pass.setBindGroup(0, slot.bindGroup);
+      pass.dispatchWorkgroups(workgroups);
       pass.end();
-      cmd.copyBufferToBuffer(resultBuf, 0, readBuf, 0, 4);
+      cmd.copyBufferToBuffer(slot.resultBuf, 0, slot.readBuf, 0, 4);
       device.queue.submit([cmd.finish()]);
-      await readBuf.mapAsync(GPUMapMode.READ);
-      const idx = new Uint32Array(readBuf.getMappedRange())[0];
-      readBuf.unmap();
-      if (idx !== SENTINEL) {
-        found = String(base + idx);
-        break;
+      return slot.readBuf.mapAsync(GPUMapMode.READ);
+    };
+    let baseDiv10 = 0;
+    let batchIndex = 0;
+    let pending = null;
+    const nextWorkgroups = idx => idx === 0 ? 256 : idx === 1 ? 2048 : 8192;
+
+    // Prime first batch
+    const wg0 = nextWorkgroups(batchIndex++);
+    pending = {
+      slot: pool.slots[0],
+      baseDiv10,
+      promise: submitBatch(pool.slots[0], baseDiv10, wg0)
+    };
+    baseDiv10 += wg0 * 256;
+    let slotIdx = 1;
+    while (pending) {
+      let nextPending = null;
+      if (baseDiv10 * 10 < MAX_NONCE) {
+        const wg = nextWorkgroups(batchIndex++);
+        const slot = pool.slots[slotIdx];
+        slotIdx ^= 1;
+        nextPending = {
+          slot,
+          baseDiv10,
+          promise: submitBatch(slot, baseDiv10, wg)
+        };
+        baseDiv10 += wg * 256;
       }
+      await pending.promise;
+      const idx = new Uint32Array(pending.slot.readBuf.getMappedRange())[0];
+      pending.slot.readBuf.unmap();
+      if (idx !== SENTINEL) {
+        if (nextPending) {
+          // Drain in-flight slot cleanly before returning
+          await nextPending.promise.catch(() => {});
+          try {
+            nextPending.slot.readBuf.unmap();
+          } catch (e) {}
+        }
+        return String(pending.baseDiv10 * 10 + idx);
+      }
+      pending = nextPending;
     }
-    paramBuf.destroy();
-    resultBuf.destroy();
-    readBuf.destroy();
-    return found;
+    return '-1';
   }
 }
 module.exports = new WebGPUSha256();
+/* WEBPACK VAR INJECTION */}.call(this, __webpack_require__(/*! ./../../../../buffer/index.js */ "./node_modules/buffer/index.js").Buffer))
+
+/***/ }),
+
+/***/ "./node_modules/scratch-vm/src/extensions/surge/worker-pool.js":
+/*!*********************************************************************!*\
+  !*** ./node_modules/scratch-vm/src/extensions/surge/worker-pool.js ***!
+  \*********************************************************************/
+/*! no static exports found */
+/***/ (function(module, exports, __webpack_require__) {
+
+/* WEBPACK VAR INJECTION */(function(Buffer) {const WORKER_SOURCE = "\nconst SHA256_K = new Uint32Array([\n    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,\n    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,\n    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,\n    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,\n    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,\n    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,\n    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2\n]);\nconst W = new Uint32Array(64);\nconst BUF = new Uint8Array(256);\nconst RX_PAD = new Uint32Array(16384);\nconst RX_S = new Uint32Array(8);\nconst DIGITS = new Uint8Array(12);\n\nfunction writeNonceDigits(buf, offset, nonce) {\n    if (nonce === 0) {\n        buf[offset] = 48;\n        return 1;\n    }\n    let tmp = nonce >>> 0;\n    let dlen = 0;\n    while (tmp > 0) {\n        const q = (tmp / 10) | 0;\n        DIGITS[dlen++] = 48 + (tmp - q * 10);\n        tmp = q;\n    }\n    for (let i = 0; i < dlen; i++) {\n        buf[offset + i] = DIGITS[dlen - 1 - i];\n    }\n    return dlen;\n}\n\nfunction mineSha256(prefixBytes, targetMask, startNonce, count) {\n    const plen = prefixBytes.length;\n    BUF.set(prefixBytes, 0);\n    const K = SHA256_K;\n\n    for (let n = 0; n < count; n++) {\n        const nonce = startNonce + n;\n        const dlen = writeNonceDigits(BUF, plen, nonce);\n        const len = plen + dlen;\n        const paddedLen = (((len + 8) >> 6) + 1) << 6;\n\n        BUF[len] = 0x80;\n        for (let i = len + 1; i < paddedLen - 8; i++) BUF[i] = 0;\n        const bitLenLo = (len * 8) >>> 0;\n        BUF[paddedLen - 8] = 0;\n        BUF[paddedLen - 7] = 0;\n        BUF[paddedLen - 6] = 0;\n        BUF[paddedLen - 5] = 0;\n        BUF[paddedLen - 4] = (bitLenLo >>> 24) & 0xff;\n        BUF[paddedLen - 3] = (bitLenLo >>> 16) & 0xff;\n        BUF[paddedLen - 2] = (bitLenLo >>> 8) & 0xff;\n        BUF[paddedLen - 1] = bitLenLo & 0xff;\n\n        let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;\n        let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;\n\n        for (let offset = 0; offset < paddedLen; offset += 64) {\n            for (let i = 0; i < 16; i++) {\n                const j = offset + (i << 2);\n                W[i] = ((BUF[j] << 24) | (BUF[j + 1] << 16) | (BUF[j + 2] << 8) | BUF[j + 3]) >>> 0;\n            }\n            for (let i = 16; i < 64; i++) {\n                const w15 = W[i - 15];\n                const w2 = W[i - 2];\n                const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);\n                const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);\n                W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;\n            }\n            let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;\n            for (let i = 0; i < 64; i++) {\n                const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));\n                const ch = (e & f) ^ ((~e) & g);\n                const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0;\n                const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));\n                const maj = (a & b) ^ (a & c) ^ (b & c);\n                const temp2 = (S0 + maj) >>> 0;\n                h = g; g = f; f = e; e = (d + temp1) >>> 0;\n                d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;\n            }\n            h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;\n            h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;\n        }\n\n        if ((h0 & targetMask) === 0) {\n            return nonce;\n        }\n    }\n    return -1;\n}\n\nfunction rotr(x, n) {\n    return ((x >>> n) | (x << (32 - n))) >>> 0;\n}\n\nfunction mineRx(prefixBytes, targetMask, startNonce, count) {\n    const plen = prefixBytes.length;\n    BUF.set(prefixBytes, 0);\n    const pad = RX_PAD;\n    const S = RX_S;\n\n    for (let n = 0; n < count; n++) {\n        const nonce = startNonce + n;\n        const dlen = writeNonceDigits(BUF, plen, nonce);\n        const len = plen + dlen;\n\n        S[0] = 0x6a09e667; S[1] = 0xbb67ae85; S[2] = 0x3c6ef372; S[3] = 0xa54ff53a;\n        S[4] = 0x510e527f; S[5] = 0x9b05688c; S[6] = 0x1f83d9ab; S[7] = 0x5be0cd19;\n\n        for (let i = 0; i < len; i++) {\n            const lane = i & 7;\n            const b = BUF[i];\n            S[lane] = (Math.imul(S[lane] ^ (b + ((i * 0x9e3779b1) >>> 0)), 0x85ebca77) + rotr(S[(lane + 1) & 7], 11)) >>> 0;\n        }\n        S[0] = (S[0] ^ len) >>> 0;\n        S[4] = (S[4] + Math.imul(len | 1, 0xc2b2ae3d)) >>> 0;\n\n        let s0 = S[0], s1 = S[1], s2 = S[2], s3 = S[3];\n        let s4 = S[4], s5 = S[5], s6 = S[6], s7 = S[7];\n\n        for (let i = 0; i < 16384; i += 8) {\n            s0 = (Math.imul(s0 ^ (s7 + i), 0x9e3779b1) + rotr(s1, 13)) >>> 0;\n            s1 = (s1 + s0 ^ rotr(s2, 7)) >>> 0;\n            s2 = (Math.imul(s2 + s1, 0x85ebca77) ^ s3) >>> 0;\n            s3 = (rotr(s3 ^ s2, 17) + s4) >>> 0;\n            s4 = (Math.imul(s4 ^ s3, 0xc2b2ae3d) + s5) >>> 0;\n            s5 = (s5 + s4 ^ rotr(s6, 5)) >>> 0;\n            s6 = (Math.imul(s6 + s5, 0x27d4eb2f) ^ s7) >>> 0;\n            s7 = (rotr(s7 ^ s6, 19) + s0) >>> 0;\n            pad[i] = s0; pad[i + 1] = s1; pad[i + 2] = s2; pad[i + 3] = s3;\n            pad[i + 4] = s4; pad[i + 5] = s5; pad[i + 6] = s6; pad[i + 7] = s7;\n        }\n\n        for (let step = 0; step < 4096; step++) {\n            const idx = (s0 ^ s4) & 0x3FFF;\n            const idx2 = idx ^ 1;\n            const m = pad[idx];\n            const m2 = pad[idx2];\n            const op = m & 3;\n            if (op === 0) {\n                s0 = (Math.imul(s0 ^ m, 0x9e3779b1) + rotr(s1, 13)) >>> 0;\n                s4 = (s4 ^ s0 ^ m2) >>> 0;\n            } else if (op === 1) {\n                s1 = (Math.imul(s1 + m, 0x85ebca77) ^ rotr(s2, 7)) >>> 0;\n                s5 = (s5 + s1 + m2) >>> 0;\n            } else if (op === 2) {\n                s2 = (rotr(s2 ^ m, 11) + Math.imul(s3, 0xc2b2ae3d)) >>> 0;\n                s6 = (s6 ^ (s2 + m2)) >>> 0;\n            } else {\n                s3 = (Math.imul(s3 ^ m2, 0x27d4eb2f) ^ (s0 >>> 5)) >>> 0;\n                s7 = (s7 + (s3 ^ m)) >>> 0;\n            }\n            pad[idx] = (s0 ^ s4 ^ m2) >>> 0;\n            pad[idx2] = (s1 + s5 + m) >>> 0;\n            const tmp = s0;\n            s0 = (s1 ^ s6) >>> 0;\n            s1 = (s2 + s7) >>> 0;\n            s2 = s3;\n            s3 = tmp;\n        }\n\n        for (let i = 0; i < 16384; i += 8) {\n            s0 = (Math.imul(s0 ^ pad[i], 0x9e3779b1) + rotr(s7, 9)) >>> 0;\n            s1 = (s1 + pad[i + 1] ^ rotr(s0, 13)) >>> 0;\n            s2 = (Math.imul(s2 ^ pad[i + 2], 0x85ebca77) + s1) >>> 0;\n            s3 = (s3 + pad[i + 3] ^ rotr(s2, 7)) >>> 0;\n            s4 = (Math.imul(s4 ^ pad[i + 4], 0xc2b2ae3d) + s3) >>> 0;\n            s5 = (s5 + pad[i + 5] ^ rotr(s4, 17)) >>> 0;\n            s6 = (Math.imul(s6 ^ pad[i + 6], 0x27d4eb2f) + s5) >>> 0;\n            s7 = (s7 + pad[i + 7] ^ rotr(s6, 11)) >>> 0;\n        }\n\n        if ((s0 & targetMask) === 0) {\n            return nonce;\n        }\n    }\n    return -1;\n}\n\nconst EXPR_CACHE = new Map();\n\nconst HEX_LUT = '0123456789abcdef';\nconst UTF8_ENC = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;\nfunction strToBytes(s) {\n    s = String(s);\n    if (UTF8_ENC) return UTF8_ENC.encode(s);\n    const arr = new Uint8Array(s.length);\n    for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i) & 0xff;\n    return arr;\n}\nfunction sha256(str) {\n    const src = strToBytes(str);\n    const len = src.length;\n    const paddedLen = (((len + 8) >> 6) + 1) << 6;\n    const buf = paddedLen <= BUF.length ? BUF : new Uint8Array(paddedLen);\n    buf.set(src, 0);\n    buf[len] = 0x80;\n    for (let i = len + 1; i < paddedLen - 8; i++) buf[i] = 0;\n    const bitLenLo = (len * 8) >>> 0;\n    const bitLenHi = Math.floor((len * 8) / 4294967296) >>> 0;\n    buf[paddedLen - 8] = (bitLenHi >>> 24) & 0xff;\n    buf[paddedLen - 7] = (bitLenHi >>> 16) & 0xff;\n    buf[paddedLen - 6] = (bitLenHi >>> 8) & 0xff;\n    buf[paddedLen - 5] = bitLenHi & 0xff;\n    buf[paddedLen - 4] = (bitLenLo >>> 24) & 0xff;\n    buf[paddedLen - 3] = (bitLenLo >>> 16) & 0xff;\n    buf[paddedLen - 2] = (bitLenLo >>> 8) & 0xff;\n    buf[paddedLen - 1] = bitLenLo & 0xff;\n    const K = SHA256_K;\n    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;\n    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;\n    for (let offset = 0; offset < paddedLen; offset += 64) {\n        for (let i = 0; i < 16; i++) {\n            const j = offset + (i << 2);\n            W[i] = ((buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]) >>> 0;\n        }\n        for (let i = 16; i < 64; i++) {\n            const w15 = W[i - 15];\n            const w2 = W[i - 2];\n            const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);\n            const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);\n            W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;\n        }\n        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;\n        for (let i = 0; i < 64; i++) {\n            const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));\n            const ch = (e & f) ^ ((~e) & g);\n            const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0;\n            const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));\n            const maj = (a & b) ^ (a & c) ^ (b & c);\n            const temp2 = (S0 + maj) >>> 0;\n            h = g; g = f; f = e; e = (d + temp1) >>> 0;\n            d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;\n        }\n        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;\n        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;\n    }\n    const hs = [h0, h1, h2, h3, h4, h5, h6, h7];\n    let out = '';\n    for (let i = 0; i < 8; i++) {\n        const v = hs[i];\n        out += HEX_LUT[(v >>> 28) & 15] + HEX_LUT[(v >>> 24) & 15] +\n               HEX_LUT[(v >>> 20) & 15] + HEX_LUT[(v >>> 16) & 15] +\n               HEX_LUT[(v >>> 12) & 15] + HEX_LUT[(v >>> 8) & 15] +\n               HEX_LUT[(v >>> 4) & 15] + HEX_LUT[v & 15];\n    }\n    return out;\n}\nfunction rxHash(str) {\n    const src = strToBytes(str);\n    const len = src.length;\n    const S = RX_S;\n    const pad = RX_PAD;\n    S[0] = 0x6a09e667; S[1] = 0xbb67ae85; S[2] = 0x3c6ef372; S[3] = 0xa54ff53a;\n    S[4] = 0x510e527f; S[5] = 0x9b05688c; S[6] = 0x1f83d9ab; S[7] = 0x5be0cd19;\n    for (let i = 0; i < len; i++) {\n        const lane = i & 7;\n        S[lane] = (Math.imul(S[lane] ^ (src[i] + ((i * 0x9e3779b1) >>> 0)), 0x85ebca77) + rotr(S[(lane + 1) & 7], 11)) >>> 0;\n    }\n    S[0] = (S[0] ^ len) >>> 0;\n    S[4] = (S[4] + Math.imul(len | 1, 0xc2b2ae3d)) >>> 0;\n    let s0 = S[0], s1 = S[1], s2 = S[2], s3 = S[3];\n    let s4 = S[4], s5 = S[5], s6 = S[6], s7 = S[7];\n    for (let i = 0; i < 16384; i += 8) {\n        s0 = (Math.imul(s0 ^ (s7 + i), 0x9e3779b1) + rotr(s1, 13)) >>> 0;\n        s1 = (s1 + s0 ^ rotr(s2, 7)) >>> 0;\n        s2 = (Math.imul(s2 + s1, 0x85ebca77) ^ s3) >>> 0;\n        s3 = (rotr(s3 ^ s2, 17) + s4) >>> 0;\n        s4 = (Math.imul(s4 ^ s3, 0xc2b2ae3d) + s5) >>> 0;\n        s5 = (s5 + s4 ^ rotr(s6, 5)) >>> 0;\n        s6 = (Math.imul(s6 + s5, 0x27d4eb2f) ^ s7) >>> 0;\n        s7 = (rotr(s7 ^ s6, 19) + s0) >>> 0;\n        pad[i] = s0; pad[i + 1] = s1; pad[i + 2] = s2; pad[i + 3] = s3;\n        pad[i + 4] = s4; pad[i + 5] = s5; pad[i + 6] = s6; pad[i + 7] = s7;\n    }\n    for (let step = 0; step < 4096; step++) {\n        const idx = (s0 ^ s4) & 0x3FFF;\n        const idx2 = idx ^ 1;\n        const m = pad[idx];\n        const m2 = pad[idx2];\n        const op = m & 3;\n        if (op === 0) {\n            s0 = (Math.imul(s0 ^ m, 0x9e3779b1) + rotr(s1, 13)) >>> 0;\n            s4 = (s4 ^ s0 ^ m2) >>> 0;\n        } else if (op === 1) {\n            s1 = (Math.imul(s1 + m, 0x85ebca77) ^ rotr(s2, 7)) >>> 0;\n            s5 = (s5 + s1 + m2) >>> 0;\n        } else if (op === 2) {\n            s2 = (rotr(s2 ^ m, 11) + Math.imul(s3, 0xc2b2ae3d)) >>> 0;\n            s6 = (s6 ^ (s2 + m2)) >>> 0;\n        } else {\n            s3 = (Math.imul(s3 ^ m2, 0x27d4eb2f) ^ (s0 >>> 5)) >>> 0;\n            s7 = (s7 + (s3 ^ m)) >>> 0;\n        }\n        pad[idx] = (s0 ^ s4 ^ m2) >>> 0;\n        pad[idx2] = (s1 + s5 + m) >>> 0;\n        const tmp = s0;\n        s0 = (s1 ^ s6) >>> 0;\n        s1 = (s2 + s7) >>> 0;\n        s2 = (s3 ^ tmp) >>> 0;\n        s3 = (s4 + s0) >>> 0;\n        s4 = (s5 ^ s1) >>> 0;\n        s5 = (s6 + s2) >>> 0;\n        s6 = (s7 ^ s3) >>> 0;\n        s7 = (tmp + s4) >>> 0;\n    }\n    const hs = [s0, s1, s2, s3, s4, s5, s6, s7];\n    let out = '';\n    for (let i = 0; i < 8; i++) {\n        const v = hs[i];\n        out += HEX_LUT[(v >>> 28) & 15] + HEX_LUT[(v >>> 24) & 15] +\n               HEX_LUT[(v >>> 20) & 15] + HEX_LUT[(v >>> 16) & 15] +\n               HEX_LUT[(v >>> 12) & 15] + HEX_LUT[(v >>> 8) & 15] +\n               HEX_LUT[(v >>> 4) & 15] + HEX_LUT[v & 15];\n    }\n    return out;\n}\n\nconst MATH_ENV = {\n    sin: Math.sin, cos: Math.cos, tan: Math.tan,\n    asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,\n    sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs,\n    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,\n    log: Math.log, log2: Math.log2, log10: Math.log10, exp: Math.exp,\n    pow: Math.pow, min: Math.min, max: Math.max, sign: Math.sign, hypot: Math.hypot,\n    PI: Math.PI, E: Math.E,\n    rotr: rotr,\n    clamp: (x, lo, hi) => x < lo ? lo : (x > hi ? hi : x),\n    lerp: (a, b, t) => a + (b - a) * t,\n    packRgb: (r, g, b) => (((r & 255) << 16) | ((g & 255) << 8) | (b & 255)),\n    scratchMod: (n, modulus) => { const r = n % modulus; return (r !== 0 && (r < 0) !== (modulus < 0)) ? r + modulus : r; },\n    randomInt: (lo, hi) => lo + Math.floor(Math.random() * ((hi + 1) - lo)),\n    randomFloat: (lo, hi) => (Math.random() * (hi - lo)) + lo,\n    sha256: sha256,\n    rxHash: rxHash,\n    isPrime: n => {\n        n = n | 0;\n        if (n < 2) return 0;\n        if (n === 2 || n === 3) return 1;\n        if ((n & 1) === 0 || n % 3 === 0) return 0;\n        for (let d = 5; d * d <= n; d += 6) {\n            if (n % d === 0 || n % (d + 2) === 0) return 0;\n        }\n        return 1;\n    }\n};\nconst MATH_KEYS = Object.keys(MATH_ENV);\nconst MATH_VALS = MATH_KEYS.map(k => MATH_ENV[k]);\n\nfunction compileExpr(expr) {\n    let fn = EXPR_CACHE.get(expr);\n    if (fn) return fn;\n    const body = expr.indexOf('return ') !== -1 ? expr : ('return (' + expr + ');');\n    const factory = new Function(...MATH_KEYS, 'return function(i, x, n, env) { ' + body + ' };');\n    fn = factory(...MATH_VALS);\n    if (EXPR_CACHE.size > 256) EXPR_CACHE.clear();\n    EXPR_CACHE.set(expr, fn);\n    return fn;\n}\n\nfunction runRangeReduce(start, count, op, expr, env) {\n    const fn = compileExpr(expr);\n    let acc = op === 'product' ? 1 : (op === 'min' ? Infinity : (op === 'max' ? -Infinity : 0));\n    if (op === 'sum') {\n        for (let k = 0; k < count; k++) acc += +fn(start + k, start + k, count, env) || 0;\n    } else if (op === 'product') {\n        for (let k = 0; k < count; k++) acc *= +fn(start + k, start + k, count, env);\n    } else if (op === 'min') {\n        for (let k = 0; k < count; k++) {\n            const v = +fn(start + k, start + k, count, env);\n            if (v < acc) acc = v;\n        }\n    } else if (op === 'max') {\n        for (let k = 0; k < count; k++) {\n            const v = +fn(start + k, start + k, count, env);\n            if (v > acc) acc = v;\n        }\n    } else if (op === 'xor') {\n        let xacc = 0;\n        for (let k = 0; k < count; k++) xacc ^= (fn(start + k, start + k, count, env) | 0);\n        acc = xacc >>> 0;\n    } else if (op === 'count') {\n        let c = 0;\n        for (let k = 0; k < count; k++) if (fn(start + k, start + k, count, env)) c++;\n        acc = c;\n    }\n    return acc;\n}\n\nfunction runRangeMap(start, count, expr, env) {\n    const fn = compileExpr(expr);\n    const out = new Float64Array(count);\n    for (let k = 0; k < count; k++) {\n        out[k] = +fn(start + k, start + k, count, env);\n    }\n    return out;\n}\n\nfunction runRangeMapAny(start, count, expr, env) {\n    const fn = compileExpr(expr);\n    const out = new Array(count);\n    for (let k = 0; k < count; k++) {\n        out[k] = fn(start + k, start + k, count, env);\n    }\n    return out;\n}\n\nfunction runListMap(buffer, offset, totalLen, expr) {\n    const fn = compileExpr(expr);\n    const arr = new Float64Array(buffer);\n    const len = arr.length;\n    for (let k = 0; k < len; k++) {\n        arr[k] = +fn(offset + k, arr[k], totalLen);\n    }\n    return arr;\n}\n\nfunction runListReduce(buffer, op) {\n    const arr = new Float64Array(buffer);\n    const len = arr.length;\n    if (op === 'sum' || op === 'avg') {\n        let s = 0;\n        for (let k = 0; k < len; k++) s += arr[k];\n        return s;\n    } else if (op === 'product') {\n        let p = 1;\n        for (let k = 0; k < len; k++) p *= arr[k];\n        return p;\n    } else if (op === 'min') {\n        let m = Infinity;\n        for (let k = 0; k < len; k++) if (arr[k] < m) m = arr[k];\n        return m;\n    } else if (op === 'max') {\n        let m = -Infinity;\n        for (let k = 0; k < len; k++) if (arr[k] > m) m = arr[k];\n        return m;\n    } else if (op === 'xor') {\n        let x = 0;\n        for (let k = 0; k < len; k++) x ^= (arr[k] | 0);\n        return x >>> 0;\n    }\n    return 0;\n}\n\nfunction runListSort(buffer, desc) {\n    const arr = new Float64Array(buffer);\n    arr.sort();\n    if (desc) {\n        let l = 0, r = arr.length - 1;\n        while (l < r) {\n            const tmp = arr[l];\n            arr[l] = arr[r];\n            arr[r] = tmp;\n            l++;\n            r--;\n        }\n    }\n    return arr;\n}\n\nfunction handleMsg(msg, reply) {\n    try {\n        if (msg.task === 'rangeReduce') {\n            reply({id: msg.id, result: runRangeReduce(msg.start, msg.count, msg.op, msg.expr, msg.env)});\n        } else if (msg.task === 'rangeMap') {\n            const out = runRangeMap(msg.start, msg.count, msg.expr, msg.env);\n            reply({id: msg.id, buffer: out.buffer}, [out.buffer]);\n        } else if (msg.task === 'rangeMapAny') {\n            const out = runRangeMapAny(msg.start, msg.count, msg.expr, msg.env);\n            reply({id: msg.id, items: out});\n        } else if (msg.task === 'listMap') {\n            const out = runListMap(msg.buffer, msg.offset, msg.totalLen, msg.expr);\n            reply({id: msg.id, buffer: out.buffer}, [out.buffer]);\n        } else if (msg.task === 'listReduce') {\n            reply({id: msg.id, result: runListReduce(msg.buffer, msg.op)});\n        } else if (msg.task === 'listSort') {\n            const out = runListSort(msg.buffer, msg.desc);\n            reply({id: msg.id, buffer: out.buffer}, [out.buffer]);\n        } else {\n            const foundNonce = msg.algo === 'rx'\n                ? mineRx(msg.prefixBytes, msg.targetMask, msg.startNonce, msg.count)\n                : mineSha256(msg.prefixBytes, msg.targetMask, msg.startNonce, msg.count);\n            reply({id: msg.id, foundNonce});\n        }\n    } catch (err) {\n        reply({id: msg.id, error: err && err.message ? err.message : String(err)});\n    }\n}\n\nif (typeof self !== 'undefined' && typeof self.postMessage === 'function') {\n    self.onmessage = e => handleMsg(e.data, (res, xfer) => self.postMessage(res, xfer || []));\n} else if (typeof require !== 'undefined') {\n    const {parentPort} = require('worker_threads');\n    if (parentPort) {\n        parentPort.on('message', (msg) => {\n            handleMsg(msg, (res, xfer) => parentPort.postMessage(res, xfer || []));\n        });\n    }\n}\n";
+const nodeRequire = id => eval('require')(id);
+class SurgeWorkerPool {
+  constructor() {
+    this._workers = null;
+    this._blobUrl = null;
+    this._msgId = 1;
+    this._pending = new Map();
+  }
+  getThreadCount() {
+    if (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) {
+      return Math.max(1, Math.min(16, navigator.hardwareConcurrency | 0));
+    }
+    try {
+      const os = nodeRequire('os');
+      const cpus = os.cpus();
+      if (cpus && cpus.length > 0) return Math.max(1, Math.min(16, cpus.length));
+    } catch (e) {}
+    return 4;
+  }
+  _resolvePending(data) {
+    const entry = this._pending.get(data.id);
+    if (!entry) return;
+    this._pending.delete(data.id);
+    if (data.error) {
+      entry.reject(new Error(data.error));
+    } else if (data.buffer !== undefined) {
+      entry.resolve(data.buffer);
+    } else if (data.items !== undefined) {
+      entry.resolve(data.items);
+    } else if (data.result !== undefined) {
+      entry.resolve(data.result);
+    } else {
+      entry.resolve(data.foundNonce);
+    }
+  }
+  _ensurePool(count) {
+    if (this._workers && this._workers.length >= count) {
+      return this._workers.slice(0, count);
+    }
+    if (!this._workers) this._workers = [];
+    const isBrowser = typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined';
+    if (isBrowser) {
+      if (!this._blobUrl) {
+        const blob = new Blob([WORKER_SOURCE], {
+          type: 'application/javascript'
+        });
+        this._blobUrl = URL.createObjectURL(blob);
+      }
+      while (this._workers.length < count) {
+        const w = new Worker(this._blobUrl);
+        w.onmessage = e => this._resolvePending(e.data);
+        this._workers.push({
+          post: (msg, xfer) => w.postMessage(msg, xfer || []),
+          terminate: () => w.terminate()
+        });
+      }
+      return this._workers.slice(0, count);
+    }
+    try {
+      const _nodeRequire = nodeRequire('worker_threads'),
+        NodeWorker = _nodeRequire.Worker;
+      while (this._workers.length < count) {
+        const w = new NodeWorker(WORKER_SOURCE, {
+          eval: true
+        });
+        w.unref();
+        w.on('message', data => this._resolvePending(data));
+        this._workers.push({
+          post: (msg, xfer) => w.postMessage(msg, xfer || []),
+          terminate: () => w.terminate()
+        });
+      }
+      return this._workers.slice(0, count);
+    } catch (e) {
+      return null;
+    }
+  }
+  _dispatch(worker, msg, xfer) {
+    return new Promise((resolve, reject) => {
+      const id = this._msgId++;
+      this._pending.set(id, {
+        resolve,
+        reject
+      });
+      worker.post(Object.assign({
+        id
+      }, msg), xfer);
+    });
+  }
+  async mineParallel(algo, prefix, targetZeros, threadsOverride) {
+    const zeros = Math.max(0, Math.min(8, targetZeros | 0));
+    if (zeros === 0) return '0';
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const prefixBytes = encoder ? encoder.encode(prefix) : Uint8Array.from(Buffer.from(prefix, 'utf8'));
+    const targetMask = 0xffffffff << 32 - zeros * 4 >>> 0;
+    const threads = threadsOverride ? Math.max(1, Math.min(16, threadsOverride | 0)) : this.getThreadCount();
+    const pool = this._ensurePool(threads);
+    if (!pool) return '-1';
+    const chunk = algo === 'rx' ? zeros <= 2 ? 256 : 1024 : zeros <= 3 ? 8192 : 65536;
+    const maxNonce = algo === 'rx' ? 1000000 : 10000000;
+    let base = 0;
+    while (base < maxNonce) {
+      const jobs = [];
+      for (let t = 0; t < pool.length && base < maxNonce; t++) {
+        const count = Math.min(chunk, maxNonce - base);
+        jobs.push(this._dispatch(pool[t], {
+          algo,
+          prefixBytes,
+          targetMask,
+          startNonce: base,
+          count
+        }));
+        base += count;
+      }
+      const results = await Promise.all(jobs);
+      let best = -1;
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i];
+        if (r >= 0 && (best < 0 || r < best)) best = r;
+      }
+      if (best >= 0) return String(best);
+    }
+    return '-1';
+  }
+  async rangeReduce(op, start, end, expr, env) {
+    const s = Math.floor(start);
+    const e = Math.floor(end);
+    const total = e - s + 1;
+    if (total <= 0) return 0;
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return 0;
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let cur = s;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      jobs.push(this._dispatch(pool[t], {
+        task: 'rangeReduce',
+        start: cur,
+        count,
+        op,
+        expr,
+        env
+      }));
+      cur += count;
+    }
+    const partials = await Promise.all(jobs);
+    if (op === 'sum' || op === 'count') {
+      return partials.reduce((a, b) => a + b, 0);
+    } else if (op === 'product') {
+      return partials.reduce((a, b) => a * b, 1);
+    } else if (op === 'min') {
+      return partials.reduce((a, b) => b < a ? b : a, Infinity);
+    } else if (op === 'max') {
+      return partials.reduce((a, b) => b > a ? b : a, -Infinity);
+    } else if (op === 'xor') {
+      return partials.reduce((a, b) => a ^ b, 0) >>> 0;
+    }
+    return 0;
+  }
+  async rangeMap(start, end, expr, env) {
+    const s = Math.floor(start);
+    const e = Math.floor(end);
+    const total = e - s + 1;
+    if (total <= 0) return new Float64Array(0);
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return new Float64Array(0);
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let cur = s;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      jobs.push(this._dispatch(pool[t], {
+        task: 'rangeMap',
+        start: cur,
+        count,
+        expr,
+        env
+      }));
+      cur += count;
+    }
+    const buffers = await Promise.all(jobs);
+    const out = new Float64Array(total);
+    let offset = 0;
+    for (let t = 0; t < buffers.length; t++) {
+      const part = new Float64Array(buffers[t]);
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  }
+  async rangeMapAny(start, end, expr, env) {
+    const s = Math.floor(start);
+    const e = Math.floor(end);
+    const total = e - s + 1;
+    if (total <= 0) return [];
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return [];
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let cur = s;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      jobs.push(this._dispatch(pool[t], {
+        task: 'rangeMapAny',
+        start: cur,
+        count,
+        expr,
+        env
+      }));
+      cur += count;
+    }
+    const parts = await Promise.all(jobs);
+    const out = new Array(total);
+    let offset = 0;
+    for (let t = 0; t < parts.length; t++) {
+      const arr = parts[t];
+      for (let k = 0; k < arr.length; k++) {
+        out[offset++] = arr[k];
+      }
+    }
+    return out;
+  }
+  async listMap(values, expr) {
+    const total = values.length;
+    if (total <= 0) return new Float64Array(0);
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return new Float64Array(0);
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let pos = 0;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      const slice = new Float64Array(count);
+      for (let k = 0; k < count; k++) {
+        slice[k] = Number(values[pos + k]) || 0;
+      }
+      jobs.push(this._dispatch(pool[t], {
+        task: 'listMap',
+        buffer: slice.buffer,
+        offset: pos + 1,
+        totalLen: total,
+        expr
+      }, [slice.buffer]));
+      pos += count;
+    }
+    const buffers = await Promise.all(jobs);
+    const out = new Float64Array(total);
+    let offset = 0;
+    for (let t = 0; t < buffers.length; t++) {
+      const part = new Float64Array(buffers[t]);
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  }
+  async listReduce(op, values) {
+    const total = values.length;
+    if (total <= 0) return 0;
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return 0;
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let pos = 0;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      const slice = new Float64Array(count);
+      for (let k = 0; k < count; k++) {
+        slice[k] = Number(values[pos + k]) || 0;
+      }
+      jobs.push(this._dispatch(pool[t], {
+        task: 'listReduce',
+        buffer: slice.buffer,
+        op
+      }, [slice.buffer]));
+      pos += count;
+    }
+    const partials = await Promise.all(jobs);
+    if (op === 'sum') return partials.reduce((a, b) => a + b, 0);
+    if (op === 'avg') return partials.reduce((a, b) => a + b, 0) / total;
+    if (op === 'product') return partials.reduce((a, b) => a * b, 1);
+    if (op === 'min') return partials.reduce((a, b) => b < a ? b : a, Infinity);
+    if (op === 'max') return partials.reduce((a, b) => b > a ? b : a, -Infinity);
+    if (op === 'xor') return partials.reduce((a, b) => a ^ b, 0) >>> 0;
+    return 0;
+  }
+  async listSort(values, descending) {
+    const total = values.length;
+    if (total <= 0) return new Float64Array(0);
+    const threads = Math.min(this.getThreadCount(), total);
+    const pool = this._ensurePool(threads);
+    if (!pool) return new Float64Array(0);
+    const jobs = [];
+    const baseChunk = Math.floor(total / pool.length);
+    const rem = total % pool.length;
+    let pos = 0;
+    for (let t = 0; t < pool.length; t++) {
+      const count = baseChunk + (t < rem ? 1 : 0);
+      if (count <= 0) continue;
+      const slice = new Float64Array(count);
+      for (let k = 0; k < count; k++) {
+        slice[k] = Number(values[pos + k]) || 0;
+      }
+      jobs.push(this._dispatch(pool[t], {
+        task: 'listSort',
+        buffer: slice.buffer,
+        desc: !!descending
+      }, [slice.buffer]));
+      pos += count;
+    }
+    const buffers = await Promise.all(jobs);
+    const chunks = buffers.map(b => new Float64Array(b));
+    if (chunks.length === 1) return chunks[0];
+
+    // K-way merge on main thread
+    const out = new Float64Array(total);
+    const idxs = new Int32Array(chunks.length);
+    const desc = !!descending;
+    for (let k = 0; k < total; k++) {
+      let bestChunk = -1;
+      let bestVal = desc ? -Infinity : Infinity;
+      for (let c = 0; c < chunks.length; c++) {
+        const idx = idxs[c];
+        if (idx >= chunks[c].length) continue;
+        const val = chunks[c][idx];
+        if (desc ? val > bestVal : val < bestVal) {
+          bestVal = val;
+          bestChunk = c;
+        }
+      }
+      out[k] = bestVal;
+      idxs[bestChunk]++;
+    }
+    return out;
+  }
+}
+module.exports = new SurgeWorkerPool();
 /* WEBPACK VAR INJECTION */}.call(this, __webpack_require__(/*! ./../../../../buffer/index.js */ "./node_modules/buffer/index.js").Buffer))
 
 /***/ }),
@@ -201437,8 +203913,9 @@ const serializePrimitiveBlock = function serializePrimitiveBlock(block) {
  */
 const serializeInputs = function serializeInputs(inputs) {
   const obj = Object.create(null);
-  for (const inputName in inputs) {
-    if (!hasOwnProperty.call(inputs, inputName)) continue;
+  const inputKeys = Object.keys(inputs);
+  for (let k = 0; k < inputKeys.length; k++) {
+    const inputName = inputKeys[k];
     // if block and shadow refer to the same block, only serialize one
     if (inputs[inputName].block === inputs[inputName].shadow) {
       // has block and shadow, and they are the same
@@ -201461,8 +203938,9 @@ const serializeInputs = function serializeInputs(inputs) {
  */
 const serializeFields = function serializeFields(fields) {
   const obj = Object.create(null);
-  for (const fieldName in fields) {
-    if (!hasOwnProperty.call(fields, fieldName)) continue;
+  const fieldKeys = Object.keys(fields);
+  for (let k = 0; k < fieldKeys.length; k++) {
+    const fieldName = fieldKeys[k];
     obj[fieldName] = [fields[fieldName].value];
     if (Object.prototype.hasOwnProperty.call(fields[fieldName], 'id')) {
       obj[fieldName].push(fields[fieldName].id);
@@ -202286,11 +204764,11 @@ const deserializeFields = function deserializeFields(fields) {
  * @return {object} input is modified and returned
  */
 const deserializeBlocks = function deserializeBlocks(blocks) {
-  for (const blockId in blocks) {
-    if (!Object.prototype.hasOwnProperty.call(blocks, blockId)) {
-      continue;
-    }
+  const blockKeys = Object.keys(blocks);
+  for (let k = 0; k < blockKeys.length; k++) {
+    const blockId = blockKeys[k];
     const block = blocks[blockId];
+    if (!block) continue;
     if (Array.isArray(block)) {
       // this is one of the primitives
       // delete the old entry in object.blocks and replace it w/the
@@ -202463,20 +204941,8 @@ const parseScratchObject = function parseScratchObject(object, runtime, extensio
   }
   if (Object.prototype.hasOwnProperty.call(object, 'blocks')) {
     deserializeBlocks(object.blocks);
-    // Take a second pass to create objects and add extensions
-    for (const blockId in object.blocks) {
-      if (!Object.prototype.hasOwnProperty.call(object.blocks, blockId)) continue;
-      const blockJSON = object.blocks[blockId];
-      blocks.createBlock(blockJSON);
-
-      // If the block is from an extension, record it.
-      const extensionID = getExtensionIdForOpcode(blockJSON.opcode);
-      if (extensionID) {
-        extensions.extensionIDs.add(extensionID);
-      }
-    }
-    // Take a third pass to fix various things that spork broke.
-    fixSporkCompatibility(object.blocks);
+    // Single fused pass: create blocks, record extensions, and apply compatibility fixes
+    blocks.createBlocksBatch(object.blocks, extensions.extensionIDs, getExtensionIdForOpcode);
   }
   // Costumes from JSON.
   const costumePromises = assets.costumePromises;

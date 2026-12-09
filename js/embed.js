@@ -40015,14 +40015,70 @@ __webpack_require__.r(__webpack_exports__);
   featured: true
 }, {
   name: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
-    defaultMessage: "Surge Blocks",
+    defaultMessage: "Surge General",
     id: "ttw.surgeExtension.name"
   }),
   extensionId: 'surge',
   iconURL: _surge_surge_svg__WEBPACK_IMPORTED_MODULE_34___default.a,
   description: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
-    defaultMessage: "Native-speed 32-bit bitwise ops, rotr, clamp, lerp, atan2, rgb pack, and SHA-256.",
+    defaultMessage: "High-speed math (clamp, lerp, atan2, rgb) and multi-threaded parallel map/reduce/sort.",
     id: "ttw.surgeExtension.description"
+  }),
+  incompatibleWithScratch: true,
+  tags: ['tw'],
+  featured: true
+}, {
+  name: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Surge Data",
+    id: "ttw.surgeDataExtension.name"
+  }),
+  extensionId: 'surgeData',
+  iconURL: _surge_surge_svg__WEBPACK_IMPORTED_MODULE_34___default.a,
+  description: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Fast lazy-initialized built-in lists and key-value dictionaries with JSON import/export.",
+    id: "ttw.surgeDataExtension.description"
+  }),
+  incompatibleWithScratch: true,
+  tags: ['tw'],
+  featured: true
+}, {
+  name: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Surge Bit",
+    id: "ttw.surgeBitExtension.name"
+  }),
+  extensionId: 'surgeBit',
+  iconURL: _surge_surge_svg__WEBPACK_IMPORTED_MODULE_34___default.a,
+  description: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Native-speed 32-bit bitwise operations (&, |, ^, ~, <<, >>>, >>, rotr).",
+    id: "ttw.surgeBitExtension.description"
+  }),
+  incompatibleWithScratch: true,
+  tags: ['tw'],
+  featured: true
+}, {
+  name: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Surge Hash",
+    id: "ttw.surgeHashExtension.name"
+  }),
+  extensionId: 'surgeHash',
+  iconURL: _surge_surge_svg__WEBPACK_IMPORTED_MODULE_34___default.a,
+  description: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "SHA-256, RandomX-style CPU hash, WebGPU compute, and multi-threaded CPU mining.",
+    id: "ttw.surgeHashExtension.description"
+  }),
+  incompatibleWithScratch: true,
+  tags: ['tw'],
+  featured: true
+}, {
+  name: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Surge AI",
+    id: "ttw.surgeAiExtension.name"
+  }),
+  extensionId: 'surgeAi',
+  iconURL: _surge_surge_svg__WEBPACK_IMPORTED_MODULE_34___default.a,
+  description: /*#__PURE__*/react__WEBPACK_IMPORTED_MODULE_0___default.a.createElement(react_intl__WEBPACK_IMPORTED_MODULE_1__["FormattedMessage"], {
+    defaultMessage: "Fast typed-array neural networks (MLP) with backpropagation, batch training, and JSON save/load.",
+    id: "ttw.surgeAiExtension.description"
   }),
   incompatibleWithScratch: true,
   tags: ['tw'],
@@ -43098,8 +43154,337 @@ const SURGE_SPECS = {
     args: ['TEXT'],
     names: ['text'],
     defaults: ['hello']
+  },
+  surgeBit_bitAnd: {
+    proccode: 'surge:and %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['255', '15']
+  },
+  surgeBit_bitOr: {
+    proccode: 'surge:or %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['240', '15']
+  },
+  surgeBit_bitXor: {
+    proccode: 'surge:xor %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['255', '15']
+  },
+  surgeBit_bitNot: {
+    proccode: 'surge:not %s',
+    args: ['A'],
+    names: ['a'],
+    defaults: ['0']
+  },
+  surgeBit_bitLsh: {
+    proccode: 'surge:lsh %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['1', '8']
+  },
+  surgeBit_bitRsh: {
+    proccode: 'surge:rsh %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['256', '4']
+  },
+  surgeBit_bitSar: {
+    proccode: 'surge:sar %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['-16', '2']
+  },
+  surgeBit_rotr: {
+    proccode: 'surge:rotr %s %s',
+    args: ['A', 'B'],
+    names: ['a', 'b'],
+    defaults: ['1', '1']
+  },
+  surgeHash_sha256: {
+    proccode: 'surge:sha256 %s',
+    args: ['TEXT'],
+    names: ['text'],
+    defaults: ['hello']
+  },
+  surgeHash_sha256Gpu: {
+    proccode: 'surge:sha256 %s',
+    args: ['TEXT'],
+    names: ['text'],
+    defaults: ['hello']
+  },
+  surgeHash_rxHash: {
+    proccode: 'surge:rxhash %s',
+    args: ['TEXT'],
+    names: ['text'],
+    defaults: ['hello']
+  },
+  surgeHash_sha256Mine: {
+    proccode: 'surge:mine %s %s',
+    args: ['PREFIX', 'ZEROS'],
+    names: ['prefix', 'zeros'],
+    defaults: ['block', '3']
+  },
+  surgeHash_sha256MineCpu: {
+    proccode: 'surge:mine %s %s',
+    args: ['PREFIX', 'ZEROS'],
+    names: ['prefix', 'zeros'],
+    defaults: ['block', '3']
+  },
+  surgeHash_rxHashMine: {
+    proccode: 'surge:mine %s %s',
+    args: ['PREFIX', 'ZEROS'],
+    names: ['prefix', 'zeros'],
+    defaults: ['block', '3']
+  },
+  surge_parallelReduce: {
+    proccode: 'surge:parallel_reduce %s %s %s %s',
+    args: ['OP', 'START', 'END', 'EXPR'],
+    names: ['op', 'start', 'end', 'expr'],
+    defaults: ['sum', '1', '100', 'i']
+  },
+  surge_parallelReduceList: {
+    proccode: 'surge:parallel_reducelist %s %s',
+    args: ['OP', 'LIST'],
+    names: ['op', 'list'],
+    defaults: ['sum', '']
+  },
+  surgeData_slistGet: {
+    proccode: 'surge:slist_get %s %s',
+    args: ['NAME', 'INDEX'],
+    names: ['name', 'index'],
+    defaults: ['list1', '1']
+  },
+  surgeData_slistLength: {
+    proccode: 'surge:slist_length %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_slistContains: {
+    proccode: 'surge:slist_contains %s %s',
+    args: ['NAME', 'VALUE'],
+    names: ['name', 'value'],
+    defaults: ['list1', '1'],
+    isBoolean: true
+  },
+  surgeData_slistIndexOf: {
+    proccode: 'surge:slist_indexof %s %s',
+    args: ['NAME', 'VALUE'],
+    names: ['name', 'value'],
+    defaults: ['list1', '1']
+  },
+  surgeData_slistToJson: {
+    proccode: 'surge:slist_tojson %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_slistSlice: {
+    proccode: 'surge:slist_slice %s %s %s',
+    args: ['NAME', 'START', 'END'],
+    names: ['name', 'start', 'end'],
+    defaults: ['list1', '1', '5']
+  },
+  surgeData_slistJoin: {
+    proccode: 'surge:slist_join %s %s',
+    args: ['NAME', 'SEP'],
+    names: ['name', 'sep'],
+    defaults: ['list1', ',']
+  },
+  surgeData_slistStats: {
+    proccode: 'surge:slist_stats %s %s',
+    args: ['NAME', 'OP'],
+    names: ['name', 'op'],
+    defaults: ['list1', 'sum']
+  },
+  surgeData_dictGet: {
+    proccode: 'surge:dict_get %s %s',
+    args: ['NAME', 'KEY'],
+    names: ['name', 'key'],
+    defaults: ['dict1', 'key']
+  },
+  surgeData_dictHas: {
+    proccode: 'surge:dict_has %s %s',
+    args: ['NAME', 'KEY'],
+    names: ['name', 'key'],
+    defaults: ['dict1', 'key'],
+    isBoolean: true
+  },
+  surgeData_dictSize: {
+    proccode: 'surge:dict_size %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['dict1']
+  },
+  surgeData_dictKeys: {
+    proccode: 'surge:dict_keys %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['dict1']
+  },
+  surgeData_dictToJson: {
+    proccode: 'surge:dict_tojson %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['dict1']
+  },
+  surgeAi_nnPredict: {
+    proccode: 'surge:nn_predict %s %s',
+    args: ['NAME', 'INPUTS'],
+    names: ['name', 'inputs'],
+    defaults: ['net1', '0,0']
+  },
+  surgeAi_nnLoss: {
+    proccode: 'surge:nn_loss %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['net1']
+  },
+  surgeAi_nnExport: {
+    proccode: 'surge:nn_export %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['net1']
   }
 };
+const SURGE_COMMAND_SPECS = {
+  surge_parallelFillList: {
+    proccode: 'surge:parallel_filllist %s %s %s %s',
+    args: ['LIST', 'START', 'END', 'EXPR'],
+    names: ['list', 'start', 'end', 'expr'],
+    defaults: ['', '1', '100', 'i']
+  },
+  surge_parallelMapList: {
+    proccode: 'surge:parallel_maplist %s %s',
+    args: ['LIST', 'EXPR'],
+    names: ['list', 'expr'],
+    defaults: ['', 'x']
+  },
+  surge_parallelSortList: {
+    proccode: 'surge:parallel_sortlist %s %s',
+    args: ['LIST', 'ORDER'],
+    names: ['list', 'order'],
+    defaults: ['', 'asc']
+  },
+  surgeData_slistPush: {
+    proccode: 'surge:slist_push %s %s',
+    args: ['NAME', 'VALUE'],
+    names: ['name', 'value'],
+    defaults: ['list1', '1']
+  },
+  surgeData_slistSet: {
+    proccode: 'surge:slist_set %s %s %s',
+    args: ['NAME', 'INDEX', 'VALUE'],
+    names: ['name', 'index', 'value'],
+    defaults: ['list1', '1', '0']
+  },
+  surgeData_slistDelete: {
+    proccode: 'surge:slist_delete %s %s',
+    args: ['NAME', 'INDEX'],
+    names: ['name', 'index'],
+    defaults: ['list1', '1']
+  },
+  surgeData_slistClear: {
+    proccode: 'surge:slist_clear %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_slistFromJson: {
+    proccode: 'surge:slist_fromjson %s %s',
+    args: ['NAME', 'JSON'],
+    names: ['name', 'json'],
+    defaults: ['list1', '[]']
+  },
+  surgeData_slistInsert: {
+    proccode: 'surge:slist_insert %s %s %s',
+    args: ['NAME', 'VALUE', 'INDEX'],
+    names: ['name', 'value', 'index'],
+    defaults: ['list1', '0', '1']
+  },
+  surgeData_slistSort: {
+    proccode: 'surge:slist_sort %s %s',
+    args: ['NAME', 'ORDER'],
+    names: ['name', 'order'],
+    defaults: ['list1', 'asc']
+  },
+  surgeData_slistReverse: {
+    proccode: 'surge:slist_reverse %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_slistShuffle: {
+    proccode: 'surge:slist_shuffle %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_slistUnique: {
+    proccode: 'surge:slist_unique %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['list1']
+  },
+  surgeData_dictSet: {
+    proccode: 'surge:dict_set %s %s %s',
+    args: ['NAME', 'KEY', 'VALUE'],
+    names: ['name', 'key', 'value'],
+    defaults: ['dict1', 'key', '0']
+  },
+  surgeData_dictDelete: {
+    proccode: 'surge:dict_delete %s %s',
+    args: ['NAME', 'KEY'],
+    names: ['name', 'key'],
+    defaults: ['dict1', 'key']
+  },
+  surgeData_dictClear: {
+    proccode: 'surge:dict_clear %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['dict1']
+  },
+  surgeData_dictFromJson: {
+    proccode: 'surge:dict_fromjson %s %s',
+    args: ['NAME', 'JSON'],
+    names: ['name', 'json'],
+    defaults: ['dict1', '{}']
+  },
+  surgeAi_nnCreate: {
+    proccode: 'surge:nn_create %s %s %s',
+    args: ['NAME', 'LAYERS', 'ACT'],
+    names: ['name', 'layers', 'act'],
+    defaults: ['net1', '2,4,1', 'relu']
+  },
+  surgeAi_nnTrain: {
+    proccode: 'surge:nn_train %s %s %s %s',
+    args: ['NAME', 'INPUTS', 'TARGETS', 'LR'],
+    names: ['name', 'inputs', 'targets', 'lr'],
+    defaults: ['net1', '0,0', '0', '0.1']
+  },
+  surgeAi_nnTrainBatch: {
+    proccode: 'surge:nn_trainbatch %s %s %s %s',
+    args: ['NAME', 'EPOCHS', 'DATA', 'LR'],
+    names: ['name', 'epochs', 'data', 'lr'],
+    defaults: ['net1', '10', '[]', '0.1']
+  },
+  surgeAi_nnImport: {
+    proccode: 'surge:nn_import %s %s',
+    args: ['NAME', 'JSON'],
+    names: ['name', 'json'],
+    defaults: ['net1', '{}']
+  },
+  surgeAi_nnDelete: {
+    proccode: 'surge:nn_delete %s',
+    args: ['NAME'],
+    names: ['name'],
+    defaults: ['net1']
+  }
+};
+const INLINE_CONST_OPCODES = new Set(['surge_cpuThreads', 'surgeHash_cpuThreads', 'surgeHash_webgpuSupported']);
 const LOOP_CONDITION_OPCODES = new Set(['control_repeat_until', 'control_while']);
 const NON_EXPR_INPUTS = new Set(['SUBSTACK', 'SUBSTACK2']);
 const makeIdGenerator = existingIds => {
@@ -43170,9 +43555,25 @@ const buildProcedureCallBlock = (blocks, blockId, surgeBlock, spec, protoArgIds,
     const dstKey = protoArgIds[i];
     const rawInput = surgeBlock.inputs && surgeBlock.inputs[srcKey];
     if (Array.isArray(rawInput)) {
-      const cloned = cloneInputValue(rawInput);
-      reparentInputChild(blocks, cloned, callId);
-      callInputs[dstKey] = cloned;
+      const childId = rawInput[1];
+      const childBlock = typeof childId === 'string' ? blocks[childId] : null;
+      if (childBlock && childBlock.shadow && typeof childBlock.opcode === 'string' && childBlock.opcode.startsWith('surge') && childBlock.opcode.includes('_menu_')) {
+        const firstField = childBlock.fields ? Object.values(childBlock.fields)[0] : null;
+        const val = Array.isArray(firstField) ? String(firstField[0]) : spec.defaults[i] || '';
+        callInputs[dstKey] = [1, [10, val]];
+        delete blocks[childId];
+      } else {
+        const cloned = cloneInputValue(rawInput);
+        if (cloned.length >= 3 && typeof cloned[2] === 'string' && blocks[cloned[2]] && blocks[cloned[2]].opcode && blocks[cloned[2]].opcode.startsWith('surge') && blocks[cloned[2]].opcode.includes('_menu_')) {
+          const shadowMenu = blocks[cloned[2]];
+          const firstField = shadowMenu.fields ? Object.values(shadowMenu.fields)[0] : null;
+          const val = Array.isArray(firstField) ? String(firstField[0]) : spec.defaults[i] || '';
+          delete blocks[cloned[2]];
+          cloned[2] = [10, val];
+        }
+        reparentInputChild(blocks, cloned, callId);
+        callInputs[dstKey] = cloned;
+      }
     } else {
       callInputs[dstKey] = [1, [10, spec.defaults[i] || '']];
     }
@@ -43371,6 +43772,9 @@ const findDefinitionIdForProccode = (target, proccode) => {
   return null;
 };
 const ensurePrototypeDefinition = (target, spec, existingProtos, genId, placement, retVar) => {
+  if (spec.proccode === 'surge:mine %s %s') {
+    ensurePrototypeDefinition(target, SURGE_SPECS.surge_sha256, existingProtos, genId, placement, retVar);
+  }
   if (spec.proccode === 'surge:sha256 %s') {
     for (const helperOpcode of _surge_scratch_poly__WEBPACK_IMPORTED_MODULE_1__["SURGE_SHA256_HELPERS"]) {
       const helperSpec = SURGE_SPECS[helperOpcode];
@@ -43457,7 +43861,7 @@ const collectSurgeOccurrencesPostOrder = (blocks, rootBlockId) => {
         }
       }
     }
-    if (Object.prototype.hasOwnProperty.call(SURGE_SPECS, b.opcode)) {
+    if (Object.prototype.hasOwnProperty.call(SURGE_SPECS, b.opcode) || INLINE_CONST_OPCODES.has(b.opcode)) {
       list.push({
         parentId,
         inputKey,
@@ -43571,14 +43975,41 @@ const transformProjectForExternalScratch = project => {
         const surgeBlock = blocks[occ.blockId];
         const parentBlock = blocks[occ.parentId];
         if (!surgeBlock || !parentBlock) continue;
+        if (INLINE_CONST_OPCODES.has(surgeBlock.opcode)) {
+          if (surgeBlock.opcode === 'surgeHash_webgpuSupported') {
+            const eqId = genId('eq');
+            blocks[eqId] = {
+              opcode: 'operator_equals',
+              next: null,
+              parent: occ.parentId,
+              inputs: {
+                OPERAND1: [1, [10, '1']],
+                OPERAND2: [1, [10, '0']]
+              },
+              fields: {},
+              shadow: false,
+              topLevel: false
+            };
+            parentBlock.inputs[occ.inputKey] = [2, eqId];
+          } else {
+            const inp = parentBlock.inputs[occ.inputKey];
+            if (Array.isArray(inp) && inp.length >= 3 && inp[2] !== undefined) {
+              parentBlock.inputs[occ.inputKey] = [1, [4, '1']];
+            } else {
+              parentBlock.inputs[occ.inputKey] = [1, [4, '1']];
+            }
+          }
+          delete blocks[occ.blockId];
+          convertedBlocks += 1;
+          continue;
+        }
         const spec = SURGE_SPECS[surgeBlock.opcode];
         const protoArgIds = ensurePrototypeDefinition(target, spec, existingProtos, genId, placement, retVar);
         const callId = buildProcedureCallBlock(blocks, occ.blockId, surgeBlock, spec, protoArgIds, genId);
         chainIds.push(callId);
         const isLast = idx === occurrences.length - 1;
-        if (isLast) {
-          replaceReporterWithVar(parentBlock, occ.inputKey, retVar);
-        } else {
+        let targetVar = retVar;
+        if (!isLast) {
           const tmpName = "_surge_tmp_".concat(idx);
           const tmpVar = ensureVariable(target, tmpName, genId);
           const _buildSetVarBlock = buildSetVarBlock(tmpVar, retVar, genId),
@@ -43586,7 +44017,25 @@ const transformProjectForExternalScratch = project => {
             setBlock = _buildSetVarBlock.block;
           blocks[setId] = setBlock;
           chainIds.push(setId);
-          replaceReporterWithVar(parentBlock, occ.inputKey, tmpVar);
+          targetVar = tmpVar;
+        }
+        if (spec.isBoolean) {
+          const eqId = genId('eq');
+          blocks[eqId] = {
+            opcode: 'operator_equals',
+            next: null,
+            parent: occ.parentId,
+            inputs: {
+              OPERAND1: [3, [12, targetVar.name, targetVar.id], [10, '']],
+              OPERAND2: [1, [10, '1']]
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false
+          };
+          parentBlock.inputs[occ.inputKey] = [2, eqId];
+        } else {
+          replaceReporterWithVar(parentBlock, occ.inputKey, targetVar);
         }
         delete blocks[occ.blockId];
         convertedBlocks += 1;
@@ -43595,6 +44044,45 @@ const transformProjectForExternalScratch = project => {
       if (LOOP_CONDITION_OPCODES.has(stmt.opcode)) {
         appendChainToSubstack(blocks, stmtId, chainIds, genId);
       }
+    }
+
+    // Convert statement/command Surge blocks into procedures_call in place
+    for (const stmtId of stmts) {
+      const stmt = blocks[stmtId];
+      if (!stmt || !Object.prototype.hasOwnProperty.call(SURGE_COMMAND_SPECS, stmt.opcode)) continue;
+      if (!retVar) {
+        retVar = ensureVariable(stage, 'surge_ret', genId);
+      }
+      const spec = SURGE_COMMAND_SPECS[stmt.opcode];
+      const protoArgIds = ensurePrototypeDefinition(target, spec, existingProtos, genId, placement, retVar);
+      const callId = buildProcedureCallBlock(blocks, stmtId, stmt, spec, protoArgIds, genId);
+      const callBlock = blocks[callId];
+      callBlock.next = stmt.next || null;
+      callBlock.parent = stmt.parent || null;
+      callBlock.topLevel = Boolean(stmt.topLevel);
+      if (stmt.topLevel) {
+        if (typeof stmt.x === 'number') callBlock.x = stmt.x;
+        if (typeof stmt.y === 'number') callBlock.y = stmt.y;
+      }
+      if (callBlock.next && blocks[callBlock.next]) {
+        blocks[callBlock.next].parent = callId;
+      }
+      if (callBlock.parent && blocks[callBlock.parent]) {
+        const parent = blocks[callBlock.parent];
+        if (parent.next === stmtId) {
+          parent.next = callId;
+        } else if (parent.inputs) {
+          for (const key of Object.keys(parent.inputs)) {
+            const inp = parent.inputs[key];
+            if (Array.isArray(inp) && inp[1] === stmtId) {
+              inp[1] = callId;
+              break;
+            }
+          }
+        }
+      }
+      delete blocks[stmtId];
+      convertedBlocks += 1;
     }
 
     // Convert any standalone floating top-level surge_* reporter blocks
@@ -43618,8 +44106,47 @@ const transformProjectForExternalScratch = project => {
     }
     addedDefinitions += existingProtos.size - initialProtoCount;
   }
+  const SURGE_EXT_IDS = new Set(['surge', 'surgeBit', 'surgeHash', 'surgeData', 'surgeAi']);
   if (Array.isArray(project.extensions)) {
-    project.extensions = project.extensions.filter(ext => ext !== 'surge');
+    project.extensions = project.extensions.filter(ext => !SURGE_EXT_IDS.has(ext));
+  }
+  if (project.extensionURLs && typeof project.extensionURLs === 'object') {
+    for (const extId of SURGE_EXT_IDS) {
+      delete project.extensionURLs[extId];
+    }
+    if (Object.keys(project.extensionURLs).length === 0) {
+      delete project.extensionURLs;
+    }
+  }
+  for (const target of project.targets) {
+    if (Array.isArray(target.extensions)) {
+      target.extensions = target.extensions.filter(ext => !SURGE_EXT_IDS.has(ext));
+      if (target.extensions.length === 0) delete target.extensions;
+    }
+    if (target.extensionURLs && typeof target.extensionURLs === 'object') {
+      for (const extId of SURGE_EXT_IDS) {
+        delete target.extensionURLs[extId];
+      }
+      if (Object.keys(target.extensionURLs).length === 0) {
+        delete target.extensionURLs;
+      }
+    }
+    if (target.blocks) {
+      for (const _ref7 of Object.entries(target.blocks)) {
+        var _ref8 = _slicedToArray(_ref7, 2);
+        const id = _ref8[0];
+        const b = _ref8[1];
+        if (b && !Array.isArray(b) && typeof b.opcode === 'string' && b.opcode.startsWith('surge') && b.opcode.includes('_menu_')) {
+          delete target.blocks[id];
+        }
+      }
+    }
+  }
+  if (Array.isArray(project.monitors)) {
+    project.monitors = project.monitors.filter(m => {
+      if (!m || typeof m.opcode !== 'string') return true;
+      return !(m.opcode.startsWith('surge_') || m.opcode.startsWith('surgeBit_') || m.opcode.startsWith('surgeHash_') || m.opcode.startsWith('surgeData_') || m.opcode.startsWith('surgeAi_'));
+    });
   }
   return {
     project,
@@ -43642,14 +44169,28 @@ const exportExternalSb3 = async sb3Input => {
   }
   const projectText = await projectFile.async('string');
   const projectJson = JSON.parse(projectText);
+  const hadExt = Array.isArray(projectJson.extensions) && projectJson.extensions.some(e => e === 'surge' || e === 'surgeBit' || e === 'surgeHash' || e === 'surgeData' || e === 'surgeAi');
   const _transformProjectForE = transformProjectForExternalScratch(projectJson),
     convertedBlocks = _transformProjectForE.convertedBlocks,
     addedDefinitions = _transformProjectForE.addedDefinitions;
+  if (convertedBlocks === 0 && !hadExt) {
+    const passthroughBlob = sb3Input instanceof Blob ? sb3Input : new Blob([sb3Input], {
+      type: 'application/x.scratch.sb3'
+    });
+    return {
+      blob: passthroughBlob,
+      convertedBlocks: 0,
+      addedDefinitions: 0
+    };
+  }
   zip.file('project.json', JSON.stringify(projectJson));
   const blob = await zip.generateAsync({
     type: 'blob',
     mimeType: 'application/x.scratch.sb3',
-    compression: 'DEFLATE'
+    compression: 'DEFLATE',
+    compressionOptions: {
+      level: 1
+    }
   });
   return {
     blob,
@@ -44879,6 +45420,7 @@ const createBuilder = (target, genId, ensureVar) => {
     listItem,
     listItemNum,
     listLen,
+    stmt,
     setVar,
     changeVar,
     listClear,
@@ -44894,7 +45436,7 @@ const createBuilder = (target, genId, ensureVar) => {
     u32Expr
   };
 };
-const SURGE_SHA256_HELPERS = ['surge_bitAnd', 'surge_bitOr', 'surge_bitXor', 'surge_bitNot', 'surge_bitRsh', 'surge_rotr'];
+const SURGE_SHA256_HELPERS = ['surge_bitAnd', 'surge_bitXor'];
 
 /**
  * Populate the Scratch 3.0 block body for a `surge:*` `procedures_definition`
@@ -44985,16 +45527,86 @@ const populateSurgeDefinitionBody = (target, defId, proccode, retVarInfo, genId,
     const vpow = ensureVar(target, '_sha_pow', genId);
     const andIds = existingProtos.get('surge:and %s %s') || ['arg0', 'arg1'];
     const xorIds = existingProtos.get('surge:xor %s %s') || ['arg0', 'arg1'];
-    const notIds = existingProtos.get('surge:not %s') || ['arg0'];
-    const rshIds = existingProtos.get('surge:rsh %s %s') || ['arg0', 'arg1'];
-    const rotrIds = existingProtos.get('surge:rotr %s %s') || ['arg0', 'arg1'];
     const callXor = (x, y) => B.callProc('surge:xor %s %s', xorIds, [x, y]);
     const callAnd = (x, y) => B.callProc('surge:and %s %s', andIds, [x, y]);
-    const callNot = x => B.callProc('surge:not %s', notIds, [x]);
-    const callRsh = (x, n) => B.callProc('surge:rsh %s %s', rshIds, [x, n]);
-    const callRotr = (x, n) => B.callProc('surge:rotr %s %s', rotrIds, [x, n]);
-    const stmts = [B.listClear(bytesList), B.setVar(vi, B.num(1)), B.repeatStmt(B.lengthOf(B.argNum('text')), [B.setVar(vcode, B.listItemNum(asciiList, B.letterOf(B.varExpr(vi), B.argNum('text')))), B.ifElseStmt(B.gt(B.varExpr(vcode), B.num(0)), [B.changeVar(vcode, B.num(31)), B.ifStmt(B.andB(B.gt(B.varExpr(vcode), B.num(64)), B.lt(B.varExpr(vcode), B.num(91))), [B.changeVar(vcode, B.num(32))]), B.listAdd(bytesList, B.varExpr(vcode))], [B.listAdd(bytesList, B.num(32))]), B.changeVar(vi, B.num(1))]), B.setVar(vblen, B.mul(B.listLen(bytesList), B.num(8))), B.listAdd(bytesList, B.num(128)), B.repeatUntilStmt(B.eq(B.mod(B.listLen(bytesList), B.num(64)), B.num(56)), [B.listAdd(bytesList, B.num(0))]), B.repeatStmt(B.num(4), [B.listAdd(bytesList, B.num(0))]), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(16777216))), B.num(256))), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(65536))), B.num(256))), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(256))), B.num(256))), B.listAdd(bytesList, B.mod(B.varExpr(vblen), B.num(256))), B.listClear(hList), ...SHA256_H_INIT.map(hv => B.listAdd(hList, B.num(hv))), B.setVar(voff, B.num(1)), B.repeatUntilStmt(B.gt(B.varExpr(voff), B.listLen(bytesList)), [B.listClear(wList), B.setVar(vi, B.num(0)), B.repeatStmt(B.num(16), [B.setVar(vj, B.add(B.varExpr(voff), B.mul(B.varExpr(vi), B.num(4)))), B.listAdd(wList, B.add(B.add(B.mul(B.listItem(bytesList, B.varExpr(vj)), B.num(16777216)), B.mul(B.listItem(bytesList, B.add(B.varExpr(vj), B.num(1))), B.num(65536))), B.add(B.mul(B.listItem(bytesList, B.add(B.varExpr(vj), B.num(2))), B.num(256)), B.listItem(bytesList, B.add(B.varExpr(vj), B.num(3)))))), B.changeVar(vi, B.num(1))]), B.setVar(vi, B.num(17)), B.repeatStmt(B.num(48), [callRotr(B.listItem(wList, B.sub(B.varExpr(vi), B.num(15))), B.num(7)), B.setVar(vs0, ret), callRotr(B.listItem(wList, B.sub(B.varExpr(vi), B.num(15))), B.num(18)), callXor(B.varExpr(vs0), ret), B.setVar(vs0, ret), callRsh(B.listItem(wList, B.sub(B.varExpr(vi), B.num(15))), B.num(3)), callXor(B.varExpr(vs0), ret), B.setVar(vs0, ret), callRotr(B.listItem(wList, B.sub(B.varExpr(vi), B.num(2))), B.num(17)), B.setVar(vs1, ret), callRotr(B.listItem(wList, B.sub(B.varExpr(vi), B.num(2))), B.num(19)), callXor(B.varExpr(vs1), ret), B.setVar(vs1, ret), callRsh(B.listItem(wList, B.sub(B.varExpr(vi), B.num(2))), B.num(10)), callXor(B.varExpr(vs1), ret), B.setVar(vs1, ret), B.listAdd(wList, B.u32Expr(B.add(B.add(B.listItem(wList, B.sub(B.varExpr(vi), B.num(16))), B.varExpr(vs0)), B.add(B.listItem(wList, B.sub(B.varExpr(vi), B.num(7))), B.varExpr(vs1))))), B.changeVar(vi, B.num(1))]), B.setVar(va, B.listItem(hList, B.num(1))), B.setVar(vb, B.listItem(hList, B.num(2))), B.setVar(vc, B.listItem(hList, B.num(3))), B.setVar(vd, B.listItem(hList, B.num(4))), B.setVar(ve, B.listItem(hList, B.num(5))), B.setVar(vf, B.listItem(hList, B.num(6))), B.setVar(vg, B.listItem(hList, B.num(7))), B.setVar(vh, B.listItem(hList, B.num(8))), B.setVar(vi, B.num(1)), B.repeatStmt(B.num(64), [callRotr(B.varExpr(ve), B.num(6)), B.setVar(vs1, ret), callRotr(B.varExpr(ve), B.num(11)), callXor(B.varExpr(vs1), ret), B.setVar(vs1, ret), callRotr(B.varExpr(ve), B.num(25)), callXor(B.varExpr(vs1), ret), B.setVar(vs1, ret), callAnd(B.varExpr(ve), B.varExpr(vf)), B.setVar(vch, ret), callNot(B.varExpr(ve)), callAnd(ret, B.varExpr(vg)), callXor(B.varExpr(vch), ret), B.setVar(vch, ret), B.setVar(vt1, B.u32Expr(B.add(B.add(B.varExpr(vh), B.varExpr(vs1)), B.add(B.varExpr(vch), B.add(B.listItem(kList, B.varExpr(vi)), B.listItem(wList, B.varExpr(vi))))))), callRotr(B.varExpr(va), B.num(2)), B.setVar(vs0, ret), callRotr(B.varExpr(va), B.num(13)), callXor(B.varExpr(vs0), ret), B.setVar(vs0, ret), callRotr(B.varExpr(va), B.num(22)), callXor(B.varExpr(vs0), ret), B.setVar(vs0, ret), callAnd(B.varExpr(va), B.varExpr(vb)), B.setVar(vmaj, ret), callAnd(B.varExpr(va), B.varExpr(vc)), callXor(B.varExpr(vmaj), ret), B.setVar(vmaj, ret), callAnd(B.varExpr(vb), B.varExpr(vc)), callXor(B.varExpr(vmaj), ret), B.setVar(vmaj, ret), B.setVar(vt2, B.u32Expr(B.add(B.varExpr(vs0), B.varExpr(vmaj)))), B.setVar(vh, B.varExpr(vg)), B.setVar(vg, B.varExpr(vf)), B.setVar(vf, B.varExpr(ve)), B.setVar(ve, B.u32Expr(B.add(B.varExpr(vd), B.varExpr(vt1)))), B.setVar(vd, B.varExpr(vc)), B.setVar(vc, B.varExpr(vb)), B.setVar(vb, B.varExpr(va)), B.setVar(va, B.u32Expr(B.add(B.varExpr(vt1), B.varExpr(vt2)))), B.changeVar(vi, B.num(1))]), B.listReplace(hList, B.num(1), B.u32Expr(B.add(B.listItem(hList, B.num(1)), B.varExpr(va)))), B.listReplace(hList, B.num(2), B.u32Expr(B.add(B.listItem(hList, B.num(2)), B.varExpr(vb)))), B.listReplace(hList, B.num(3), B.u32Expr(B.add(B.listItem(hList, B.num(3)), B.varExpr(vc)))), B.listReplace(hList, B.num(4), B.u32Expr(B.add(B.listItem(hList, B.num(4)), B.varExpr(vd)))), B.listReplace(hList, B.num(5), B.u32Expr(B.add(B.listItem(hList, B.num(5)), B.varExpr(ve)))), B.listReplace(hList, B.num(6), B.u32Expr(B.add(B.listItem(hList, B.num(6)), B.varExpr(vf)))), B.listReplace(hList, B.num(7), B.u32Expr(B.add(B.listItem(hList, B.num(7)), B.varExpr(vg)))), B.listReplace(hList, B.num(8), B.u32Expr(B.add(B.listItem(hList, B.num(8)), B.varExpr(vh)))), B.changeVar(voff, B.num(64))]), B.setVar(vout, B.str(''), true), B.setVar(vi, B.num(1)), B.repeatStmt(B.num(8), [B.setVar(vt1, B.listItem(hList, B.varExpr(vi))), B.setVar(vpow, B.num(268435456)), B.repeatStmt(B.num(8), [B.setVar(vj, B.mod(B.floor(B.div(B.varExpr(vt1), B.varExpr(vpow))), B.num(16))), B.setVar(vout, B.join(B.varExpr(vout), B.letterOf(B.add(B.varExpr(vj), B.num(1)), B.str('0123456789abcdef'))), true), B.setVar(vpow, B.div(B.varExpr(vpow), B.num(16)))]), B.changeVar(vi, B.num(1))]), B.setVar(retVarInfo, B.varExpr(vout), true)];
+    const rotrExpr = (x, n) => {
+      if (typeof x === 'string') {
+        throw new Error('rotrExpr requires a variable/literal, not a block ID');
+      }
+      const p1 = Math.pow(2, n);
+      const p2 = Math.pow(2, 32 - n);
+      return B.add(B.floor(B.div(x, B.num(p1))), B.mul(B.mod(x, B.num(p1)), B.num(p2)));
+    };
+    const rshExpr = (x, n) => B.floor(B.div(x, B.num(Math.pow(2, n))));
+    const notExpr = x => B.sub(B.num(4294967295), x);
+    const stmts = [B.listClear(bytesList), B.setVar(vi, B.num(1)), B.repeatStmt(B.lengthOf(B.argNum('text')), [B.setVar(vcode, B.listItemNum(asciiList, B.letterOf(B.varExpr(vi), B.argNum('text')))), B.ifElseStmt(B.gt(B.varExpr(vcode), B.num(0)), [B.changeVar(vcode, B.num(31)), B.ifStmt(B.andB(B.gt(B.varExpr(vcode), B.num(64)), B.lt(B.varExpr(vcode), B.num(91))), [B.changeVar(vcode, B.num(32))]), B.listAdd(bytesList, B.varExpr(vcode))], [B.listAdd(bytesList, B.num(32))]), B.changeVar(vi, B.num(1))]), B.setVar(vblen, B.mul(B.listLen(bytesList), B.num(8))), B.listAdd(bytesList, B.num(128)), B.repeatUntilStmt(B.eq(B.mod(B.listLen(bytesList), B.num(64)), B.num(56)), [B.listAdd(bytesList, B.num(0))]), B.repeatStmt(B.num(4), [B.listAdd(bytesList, B.num(0))]), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(16777216))), B.num(256))), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(65536))), B.num(256))), B.listAdd(bytesList, B.mod(B.floor(B.div(B.varExpr(vblen), B.num(256))), B.num(256))), B.listAdd(bytesList, B.mod(B.varExpr(vblen), B.num(256))), B.listClear(hList), ...SHA256_H_INIT.map(hv => B.listAdd(hList, B.num(hv))), B.setVar(voff, B.num(1)), B.repeatUntilStmt(B.gt(B.varExpr(voff), B.listLen(bytesList)), [B.listClear(wList), B.setVar(vi, B.num(0)), B.repeatStmt(B.num(16), [B.setVar(vj, B.add(B.varExpr(voff), B.mul(B.varExpr(vi), B.num(4)))), B.listAdd(wList, B.add(B.add(B.mul(B.listItem(bytesList, B.varExpr(vj)), B.num(16777216)), B.mul(B.listItem(bytesList, B.add(B.varExpr(vj), B.num(1))), B.num(65536))), B.add(B.mul(B.listItem(bytesList, B.add(B.varExpr(vj), B.num(2))), B.num(256)), B.listItem(bytesList, B.add(B.varExpr(vj), B.num(3)))))), B.changeVar(vi, B.num(1))]), B.setVar(vi, B.num(17)), B.repeatStmt(B.num(48), [B.setVar(vt1, B.listItem(wList, B.sub(B.varExpr(vi), B.num(15)))), callXor(rotrExpr(B.varExpr(vt1), 7), rotrExpr(B.varExpr(vt1), 18)), callXor(ret, rshExpr(B.varExpr(vt1), 3)), B.setVar(vs0, ret), B.setVar(vt2, B.listItem(wList, B.sub(B.varExpr(vi), B.num(2)))), callXor(rotrExpr(B.varExpr(vt2), 17), rotrExpr(B.varExpr(vt2), 19)), callXor(ret, rshExpr(B.varExpr(vt2), 10)), B.setVar(vs1, ret), B.listAdd(wList, B.u32Expr(B.add(B.add(B.listItem(wList, B.sub(B.varExpr(vi), B.num(16))), B.varExpr(vs0)), B.add(B.listItem(wList, B.sub(B.varExpr(vi), B.num(7))), B.varExpr(vs1))))), B.changeVar(vi, B.num(1))]), B.setVar(va, B.listItem(hList, B.num(1))), B.setVar(vb, B.listItem(hList, B.num(2))), B.setVar(vc, B.listItem(hList, B.num(3))), B.setVar(vd, B.listItem(hList, B.num(4))), B.setVar(ve, B.listItem(hList, B.num(5))), B.setVar(vf, B.listItem(hList, B.num(6))), B.setVar(vg, B.listItem(hList, B.num(7))), B.setVar(vh, B.listItem(hList, B.num(8))), B.setVar(vi, B.num(1)), B.repeatStmt(B.num(64), [callXor(rotrExpr(B.varExpr(ve), 6), rotrExpr(B.varExpr(ve), 11)), callXor(ret, rotrExpr(B.varExpr(ve), 25)), B.setVar(vs1, ret), callAnd(B.varExpr(ve), B.varExpr(vf)), B.setVar(vch, ret), callAnd(notExpr(B.varExpr(ve)), B.varExpr(vg)), callXor(B.varExpr(vch), ret), B.setVar(vch, ret), B.setVar(vt1, B.u32Expr(B.add(B.add(B.varExpr(vh), B.varExpr(vs1)), B.add(B.varExpr(vch), B.add(B.listItem(kList, B.varExpr(vi)), B.listItem(wList, B.varExpr(vi))))))), callXor(rotrExpr(B.varExpr(va), 2), rotrExpr(B.varExpr(va), 13)), callXor(ret, rotrExpr(B.varExpr(va), 22)), B.setVar(vs0, ret), callAnd(B.varExpr(va), B.varExpr(vb)), B.setVar(vmaj, ret), callAnd(B.varExpr(va), B.varExpr(vc)), callXor(B.varExpr(vmaj), ret), B.setVar(vmaj, ret), callAnd(B.varExpr(vb), B.varExpr(vc)), callXor(B.varExpr(vmaj), ret), B.setVar(vmaj, ret), B.setVar(vt2, B.u32Expr(B.add(B.varExpr(vs0), B.varExpr(vmaj)))), B.setVar(vh, B.varExpr(vg)), B.setVar(vg, B.varExpr(vf)), B.setVar(vf, B.varExpr(ve)), B.setVar(ve, B.u32Expr(B.add(B.varExpr(vd), B.varExpr(vt1)))), B.setVar(vd, B.varExpr(vc)), B.setVar(vc, B.varExpr(vb)), B.setVar(vb, B.varExpr(va)), B.setVar(va, B.u32Expr(B.add(B.varExpr(vt1), B.varExpr(vt2)))), B.changeVar(vi, B.num(1))]), B.listReplace(hList, B.num(1), B.u32Expr(B.add(B.listItem(hList, B.num(1)), B.varExpr(va)))), B.listReplace(hList, B.num(2), B.u32Expr(B.add(B.listItem(hList, B.num(2)), B.varExpr(vb)))), B.listReplace(hList, B.num(3), B.u32Expr(B.add(B.listItem(hList, B.num(3)), B.varExpr(vc)))), B.listReplace(hList, B.num(4), B.u32Expr(B.add(B.listItem(hList, B.num(4)), B.varExpr(vd)))), B.listReplace(hList, B.num(5), B.u32Expr(B.add(B.listItem(hList, B.num(5)), B.varExpr(ve)))), B.listReplace(hList, B.num(6), B.u32Expr(B.add(B.listItem(hList, B.num(6)), B.varExpr(vf)))), B.listReplace(hList, B.num(7), B.u32Expr(B.add(B.listItem(hList, B.num(7)), B.varExpr(vg)))), B.listReplace(hList, B.num(8), B.u32Expr(B.add(B.listItem(hList, B.num(8)), B.varExpr(vh)))), B.changeVar(voff, B.num(64))]), B.setVar(vout, B.str(''), true), B.setVar(vi, B.num(1)), B.repeatStmt(B.num(8), [B.setVar(vt1, B.listItem(hList, B.varExpr(vi))), B.setVar(vpow, B.num(268435456)), B.repeatStmt(B.num(8), [B.setVar(vj, B.mod(B.floor(B.div(B.varExpr(vt1), B.varExpr(vpow))), B.num(16))), B.setVar(vout, B.join(B.varExpr(vout), B.letterOf(B.add(B.varExpr(vj), B.num(1)), B.str('0123456789abcdef'))), true), B.setVar(vpow, B.div(B.varExpr(vpow), B.num(16)))]), B.changeVar(vi, B.num(1))]), B.setVar(retVarInfo, B.varExpr(vout), true)];
     firstStmt = B.chain(stmts);
+  } else if (cmd === 'surge:rxhash') {
+    firstStmt = B.setVar(retVarInfo, B.str(''), true);
+  } else if (cmd === 'surge:mine') {
+    const shaIds = existingProtos.get('surge:sha256 %s') || ['arg0'];
+    const vNonce = ensureVar(target, '_surge_mine_nonce', genId);
+    const vTarget = ensureVar(target, '_surge_mine_target', genId);
+    const vZeros = ensureVar(target, '_surge_mine_zeros', genId);
+    const vOk = ensureVar(target, '_surge_mine_ok', genId);
+    const vI = ensureVar(target, '_surge_mine_i', genId);
+    firstStmt = B.chain([B.setVar(vNonce, B.num(0)), B.setVar(vZeros, B.add(B.argNum('zeros'), B.num(0))), B.setVar(vTarget, B.str(''), true), B.repeatStmt(B.varExpr(vZeros), [B.setVar(vTarget, B.join(B.varExpr(vTarget), B.str('0')), true)]), B.setVar(vOk, B.num(0)), B.repeatUntilStmt(B.eq(B.varExpr(vOk), B.num(1)), [B.callProc('surge:sha256 %s', shaIds, [B.join(B.argNum('prefix'), B.varExpr(vNonce))]), B.setVar(vOk, B.num(1)), B.setVar(vI, B.num(1)), B.repeatStmt(B.varExpr(vZeros), [B.ifStmt(B.notB(B.eq(B.letterOf(B.varExpr(vI), ret), B.str('0'))), [B.setVar(vOk, B.num(0))]), B.changeVar(vI, B.num(1))]), B.ifStmt(B.eq(B.varExpr(vOk), B.num(0)), [B.changeVar(vNonce, B.num(1))])]), B.setVar(retVarInfo, B.varExpr(vNonce))]);
+  } else if (cmd.startsWith('surge:slist_')) {
+    const sNames = ensureList(target, '_surge_slist_keys', genId);
+    const sVals = ensureList(target, '_surge_slist_vals', genId);
+    const vI = ensureVar(target, '_surge_data_i', genId);
+    const vC = ensureVar(target, '_surge_data_c', genId);
+    const vOut = ensureVar(target, '_surge_data_out', genId);
+    if (cmd === 'surge:slist_push') {
+      firstStmt = B.chain([B.listAdd(sNames, B.argNum('name')), B.listAdd(sVals, B.argNum('value'))]);
+    } else if (cmd === 'surge:slist_clear') {
+      firstStmt = B.chain([B.setVar(vI, B.listLen(sNames)), B.repeatUntilStmt(B.lt(B.varExpr(vI), B.num(1)), [B.ifStmt(B.eq(B.listItem(sNames, B.varExpr(vI)), B.argNum('name')), [B.stmt('data_deleteoflist', {
+        INDEX: B.varExpr(vI)
+      }, {
+        LIST: [sNames.name, sNames.id]
+      }), B.stmt('data_deleteoflist', {
+        INDEX: B.varExpr(vI)
+      }, {
+        LIST: [sVals.name, sVals.id]
+      })]), B.changeVar(vI, B.num(-1))])]);
+    } else if (cmd === 'surge:slist_length') {
+      firstStmt = B.chain([B.setVar(vI, B.num(1)), B.setVar(vC, B.num(0)), B.repeatStmt(B.listLen(sNames), [B.ifStmt(B.eq(B.listItem(sNames, B.varExpr(vI)), B.argNum('name')), [B.changeVar(vC, B.num(1))]), B.changeVar(vI, B.num(1))]), B.setVar(retVarInfo, B.varExpr(vC))]);
+    } else if (cmd === 'surge:slist_get') {
+      firstStmt = B.chain([B.setVar(vI, B.num(1)), B.setVar(vC, B.num(0)), B.setVar(retVarInfo, B.str(''), true), B.repeatStmt(B.listLen(sNames), [B.ifStmt(B.eq(B.listItem(sNames, B.varExpr(vI)), B.argNum('name')), [B.changeVar(vC, B.num(1)), B.ifStmt(B.eq(B.varExpr(vC), B.argNum('index')), [B.setVar(retVarInfo, B.listItem(sVals, B.varExpr(vI)), true)])]), B.changeVar(vI, B.num(1))])]);
+    } else if (cmd === 'surge:slist_contains' || cmd === 'surge:slist_indexof') {
+      firstStmt = B.chain([B.setVar(vI, B.num(1)), B.setVar(vC, B.num(0)), B.setVar(retVarInfo, B.num(0)), B.repeatStmt(B.listLen(sNames), [B.ifStmt(B.eq(B.listItem(sNames, B.varExpr(vI)), B.argNum('name')), [B.changeVar(vC, B.num(1)), B.ifStmt(B.andB(B.eq(B.varExpr(retVarInfo), B.num(0)), B.eq(B.listItem(sVals, B.varExpr(vI)), B.argNum('value'))), [B.setVar(retVarInfo, cmd === 'surge:slist_contains' ? B.num(1) : B.varExpr(vC))])]), B.changeVar(vI, B.num(1))])]);
+    } else if (cmd === 'surge:slist_join') {
+      firstStmt = B.chain([B.setVar(vI, B.num(1)), B.setVar(vC, B.num(0)), B.setVar(vOut, B.str(''), true), B.repeatStmt(B.listLen(sNames), [B.ifStmt(B.eq(B.listItem(sNames, B.varExpr(vI)), B.argNum('name')), [B.ifStmt(B.gt(B.varExpr(vC), B.num(0)), [B.setVar(vOut, B.join(B.varExpr(vOut), B.argNum('sep')), true)]), B.setVar(vOut, B.join(B.varExpr(vOut), B.listItem(sVals, B.varExpr(vI))), true), B.changeVar(vC, B.num(1))]), B.changeVar(vI, B.num(1))]), B.setVar(retVarInfo, B.varExpr(vOut), true)]);
+    } else {
+      firstStmt = B.setVar(retVarInfo, B.str(''), true);
+    }
+  } else if (cmd.startsWith('surge:dict_')) {
+    const dKeys = ensureList(target, '_surge_dict_keys', genId);
+    const dVals = ensureList(target, '_surge_dict_vals', genId);
+    const vK = ensureVar(target, '_surge_dict_k', genId);
+    const vIdx = ensureVar(target, '_surge_dict_idx', genId);
+    const keyExpr = B.join(B.argNum('name'), B.join(B.str(':'), B.argNum('key')));
+    if (cmd === 'surge:dict_set') {
+      firstStmt = B.chain([B.setVar(vK, keyExpr, true), B.setVar(vIdx, B.listItemNum(dKeys, B.varExpr(vK))), B.ifElseStmt(B.gt(B.varExpr(vIdx), B.num(0)), [B.listReplace(dVals, B.varExpr(vIdx), B.argNum('value'))], [B.listAdd(dKeys, B.varExpr(vK)), B.listAdd(dVals, B.argNum('value'))])]);
+    } else if (cmd === 'surge:dict_get') {
+      firstStmt = B.chain([B.setVar(vIdx, B.listItemNum(dKeys, keyExpr)), B.ifElseStmt(B.gt(B.varExpr(vIdx), B.num(0)), [B.setVar(retVarInfo, B.listItem(dVals, B.varExpr(vIdx)), true)], [B.setVar(retVarInfo, B.str(''), true)])]);
+    } else if (cmd === 'surge:dict_has') {
+      firstStmt = B.ifElseStmt(B.gt(B.listItemNum(dKeys, keyExpr), B.num(0)), [B.setVar(retVarInfo, B.num(1))], [B.setVar(retVarInfo, B.num(0))]);
+    } else if (cmd === 'surge:dict_delete') {
+      firstStmt = B.chain([B.setVar(vIdx, B.listItemNum(dKeys, keyExpr)), B.ifStmt(B.gt(B.varExpr(vIdx), B.num(0)), [B.stmt('data_deleteoflist', {
+        INDEX: B.varExpr(vIdx)
+      }, {
+        LIST: [dKeys.name, dKeys.id]
+      }), B.stmt('data_deleteoflist', {
+        INDEX: B.varExpr(vIdx)
+      }, {
+        LIST: [dVals.name, dVals.id]
+      })])]);
+    } else {
+      firstStmt = B.setVar(retVarInfo, B.str(''), true);
+    }
+  } else if (cmd.startsWith('surge:nn_') || cmd.startsWith('surge:parallel_')) {
+    firstStmt = B.setVar(retVarInfo, B.str('0'), true);
   }
   if (firstStmt) {
     defBlock.next = firstStmt;
